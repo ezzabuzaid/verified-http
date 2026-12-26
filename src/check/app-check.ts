@@ -1,0 +1,146 @@
+import { pathToFileURL } from 'node:url';
+import { Deadline } from '../host/deadline.ts';
+import type { RequestTarget } from '../host/transactional-host.ts';
+import { AdmissionCheck } from '../replay/admission-check.ts';
+import { AgreementCheck } from '../replay/agreement-check.ts';
+import { Action, StateExplorer } from '../replay/state-explorer.ts';
+import type { Exploration } from '../replay/state-explorer.ts';
+import type { DatabaseSchema } from '../schema/database-schema.ts';
+import { startSmt } from '../smt/smt.ts';
+import { MemoryDatabase } from '../store/memory-database.ts';
+import { SqliteDatabase } from '../store/sqlite-database.ts';
+import { AppLoader } from './app-loader.ts';
+import type { CheckResult, Finding, RouteResult } from './check-result.ts';
+import { replayClock } from './manual-clock.ts';
+import { Rewriter } from './rewriter.ts';
+import { RouteProver } from './route-prover.ts';
+import type { AnyInvariant, RouteReport } from './route-prover.ts';
+import { SymbolicRunner } from './symbolic-runner.ts';
+import type { Route } from './symbolic-runner.ts';
+import { Unknown, Violated } from './verdict.ts';
+
+/** What the file of an app exports. */
+interface AppModule {
+  readonly app: RequestTarget & { readonly routes: readonly Route[] };
+  readonly schema: DatabaseSchema;
+  readonly invariants: Readonly<Record<string, AnyInvariant>>;
+}
+
+/** The routes that answer one method, each of them once. Hono lists a route again for each of its handlers. */
+function distinctRoutes(routes: readonly Route[]): Route[] {
+  const byLabel = new Map<string, Route>();
+  for (const { method, path } of routes) {
+    if (method !== 'ALL') byLabel.set(`${method} ${path}`, { method, path });
+  }
+  return [...byLabel.values()];
+}
+
+/**
+ * Every body to try for each route.
+ * Each field takes its own samples, and each value of a counterexample that its schema allows:
+ * the solver found those values for a reason, so they are the ones most likely to lead to a real bug.
+ */
+function actionsOf(reports: readonly RouteReport[]): Action[] {
+  const verdicts = reports.flatMap((report) => [...report.verdicts.values()]);
+  const found = verdicts.filter((verdict) => verdict instanceof Violated).flatMap((violated) => violated.counterexample.values);
+  return reports.flatMap((report) => {
+    const fields = report.shape?.fields ?? [];
+    const combine = (index: number): Record<string, unknown>[] => {
+      const field = fields[index];
+      if (!field) return [{}];
+      const values = [...new Set([...field.samples(), ...found.filter((value) => field.allows(value))])];
+      return values.flatMap((value) => combine(index + 1).map((rest) => ({ [field.name]: value, ...rest })));
+    };
+    return combine(0).map((body) => new Action(report.route, body));
+  });
+}
+
+function everyNth<Item>(items: readonly Item[], wanted: number): Item[] {
+  const step = Math.max(1, Math.floor(items.length / wanted));
+  return items.filter((_item, index) => index % step === 0).slice(0, wanted);
+}
+
+/** Each route and invariant that the prover called PROVED and the replay broke. */
+function provedButBroken(reports: readonly RouteReport[], exploration: Exploration): string[] {
+  return reports.flatMap(({ route, verdicts }) => {
+    const broken = [...verdicts].filter(([invariant, verdict]) => verdict.label === 'PROVED' && exploration.witness(route, invariant));
+    return broken.map(([invariant]) => `${route.path} / ${invariant}`);
+  });
+}
+
+function millisecondsSince(started: number): number {
+  return Math.round(performance.now() - started);
+}
+
+/**
+ * Checks the file of one app: it proves each route, replays real requests, and compares the two.
+ * The solver keeps threads that never end, so a process that ran a check must be ended with `process.exit`.
+ */
+export class AppCheck {
+  readonly #file: string;
+  readonly #depth: number;
+
+  /**
+   * @param file the path of the file of the app
+   * @param depth the largest number of requests in a row that the replay sends
+   */
+  constructor(file: string, depth: number) {
+    this.#file = file;
+    this.#depth = depth;
+  }
+
+  async check(): Promise<CheckResult> {
+    const smt = await startSmt();
+    const { app, schema, invariants } = await this.#load();
+    const routes = distinctRoutes(app.routes);
+
+    const proveStarted = performance.now();
+    const runner = new SymbolicRunner(smt, app, schema, new Deadline(2_000));
+    const prover = new RouteProver(smt, runner, schema, invariants);
+    const reports: RouteReport[] = [];
+    for (const route of routes) reports.push(await prover.prove(route));
+    const proveMilliseconds = millisecondsSince(proveStarted);
+
+    const replayStarted = performance.now();
+    const explorer = new StateExplorer(app, new MemoryDatabase(schema), invariants, replayClock);
+    const exploration = await explorer.explore(actionsOf(reports), this.#depth);
+    const replay = { depth: this.#depth, states: exploration.states, requests: exploration.transitions.length, milliseconds: millisecondsSince(replayStarted) };
+
+    const sqliteStarted = performance.now();
+    const repeated = everyNth(exploration.transitions, 2_000);
+    const disagreements = await new AgreementCheck(app, new SqliteDatabase(schema), replayClock).disagreements(repeated);
+    const sqlite = { requests: repeated.length, differences: disagreements, milliseconds: millisecondsSince(sqliteStarted) };
+
+    const modelStarted = performance.now();
+    const admitted = everyNth(exploration.transitions, 60);
+    const refused = await new AdmissionCheck(smt, runner, schema).refused(admitted);
+    const model = { requests: admitted.length, differences: refused, milliseconds: millisecondsSince(modelStarted) };
+
+    return {
+      invariants: Object.keys(invariants),
+      routes: reports.map((report) => this.#routeResult(report, exploration)),
+      proveMilliseconds,
+      replay,
+      provedButBroken: provedButBroken(reports, exploration),
+      sqlite,
+      model,
+    };
+  }
+
+  /** Loads the app in its rewritten form. */
+  async #load(): Promise<AppModule> {
+    const url = pathToFileURL(this.#file);
+    new AppLoader(new Rewriter(import.meta.resolve('./operators.ts')), new URL('.', url).href).install();
+    return import(url.href);
+  }
+
+  #routeResult(report: RouteReport, exploration: Exploration): RouteResult {
+    const findings = [...report.verdicts].map(([invariant, verdict]): Finding => {
+      if (verdict instanceof Unknown) return { invariant, label: verdict.label, reason: verdict.reason };
+      if (!(verdict instanceof Violated)) return { invariant, label: verdict.label };
+      const witness = exploration.witness(report.route, invariant);
+      return { invariant, label: verdict.label, counterexample: verdict.counterexample.describe(), reachedBy: witness?.map((action) => action.label) };
+    });
+    return { method: report.route.method, path: report.route.path, paths: report.paths, findings };
+  }
+}
