@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import type { ModuleHooks } from 'node:module';
+import type { Context } from 'hono';
 import { Rewriter } from '../../src/check/rewriter.ts';
+import { boxResults } from './box.ts';
 import type { Kind } from './kinds.ts';
 import { codeFor } from './snippet.ts';
 import type { Snippet } from './snippet.ts';
 
-export type Handler = (v: unknown, w: unknown) => unknown;
+/** A loaded snippet. Its result comes in a list of one, see box.ts. */
+export type Handler = (v: unknown, w: unknown, c: Context) => Promise<readonly [unknown] | undefined>;
 
 interface Source {
   readonly format: 'module' | 'module-typescript';
@@ -49,7 +52,8 @@ export class SnippetLoader implements Disposable {
   async #load(snippet: Snippet, kind: Kind, turn: (code: string, name: string) => Source): Promise<Handler> {
     // No such folder exists. It gives the files of the snippet a place, two folders below this one, for their imports.
     const folder = new URL(`./loaded/${randomUUID()}/`, import.meta.url);
-    const main = `${snippet.setup}\nexport default async function handler(v: any, w: any): Promise<any> {\n${snippet.body}\n}\n`;
+    // The body is a block of its own, so that a snippet can have a `c` of its own.
+    const main = `${snippet.setup}\nexport default async function handler(v: any, w: any, c: any): Promise<any> {\n{\n${boxResults(snippet.body)}\n}\n}\n`;
     for (const [name, code] of Object.entries({ ...snippet.files, 'main.ts': main })) {
       this.#sources.set(new URL(name, folder).href, turn(codeFor(kind, code), name));
     }

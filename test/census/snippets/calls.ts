@@ -5,16 +5,6 @@ import { QuietWorld } from '../worlds.ts';
 
 const importsPlain = "import { same, above, truthy, kind, pick, pass, add } from '../../plain.js';";
 
-/** Each code is what a Hono route inside the handler answers. The snippet gives what a client sees of the answer. */
-function honoAnswers(codes: readonly string[]): Snippet[] {
-  return codes.map((code) => ({
-    ...bare,
-    kinds: everyKind,
-    setup: "import { Hono } from 'hono';",
-    body: `const app = new Hono(); app.onError((e, c) => c.text(e.name, 500)); app.get('/', (c: any) => ${code}); const r = await app.request('/'); return [r.status, await r.text(), r.headers.get('x-a'), r.headers.get('location')];`,
-  }));
-}
-
 /** Calls: of built-ins, of functions of the app, and of code that the checker does not rewrite. */
 export const calls: readonly Snippet[] = [
   // Conversions
@@ -315,16 +305,17 @@ export const calls: readonly Snippet[] = [
     'return z.literal(1).safeParse(v).success;',
     'return z.object({ a: z.number() }).safeParse({ a: v }).success;',
   ]).map((snippet) => ({ ...snippet, setup: "import * as z from 'zod';" })),
-  ...honoAnswers([
-    'c.json({ a: v })',
-    'c.json({}, v)',
-    'c.text(v)',
-    'c.html(v)',
-    'c.body(v)',
-    "(c.header('x-a', v), c.text('x'))",
-    "(c.status(v), c.text('x'))",
-    'c.redirect(v)',
-    "(c.set('a', v), c.text(c.get('a') === AA ? 'A' : 'other'))",
+  // Answers of the route.
+  ...snippets(everyKind, [
+    'return c.json({ a: v });',
+    'return c.json({}, v);',
+    'return c.text(v);',
+    'return c.html(v);',
+    'return c.body(v);',
+    "c.header('x-a', v); return c.text('x');",
+    "c.status(v); return c.text('x');",
+    'return c.redirect(v);',
+    "c.set('a', v); return c.text(c.get('a') === AA ? 'A' : 'other');",
   ]),
   { ...bare, kinds: everyKind, setup: "import { HTTPException } from 'hono/http-exception';", body: 'return new HTTPException(v).status;' },
 ];

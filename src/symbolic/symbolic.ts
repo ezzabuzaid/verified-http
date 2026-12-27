@@ -30,8 +30,16 @@ export abstract class Symbolic {
   }
 }
 
+/**
+ * The checker's own object for a value of a handler. Gives nothing for a plain value.
+ * Every place that asks "is this value symbolic?" asks here.
+ */
+export function asSymbolic(value: unknown): Symbolic | undefined {
+  return value instanceof Symbolic ? value : undefined;
+}
+
 export function joinScopes(left: Scope | undefined, right: unknown): Scope | undefined {
-  return left ?? (right instanceof Symbolic ? right.scope : undefined);
+  return left ?? asSymbolic(right)?.scope;
 }
 
 /**
@@ -43,11 +51,12 @@ export function impersonate<Concrete>(symbolic: unknown): Concrete {
 }
 
 export function describe(value: unknown): string {
-  if (value instanceof Symbolic) return value.constructor.name;
+  const symbolic = asSymbolic(value);
+  if (symbolic) return symbolic.constructor.name;
   return value === null ? 'null' : typeof value;
 }
 
 /** Refuses a value that a loop over rows made, once that loop has ended. */
 export function assertUsable(value: unknown): void {
-  if (value instanceof Symbolic && value.scope?.closed) refuse('a value from inside a loop over rows was used after the loop');
+  if (asSymbolic(value)?.scope?.closed) refuse('a value from inside a loop over rows was used after the loop');
 }

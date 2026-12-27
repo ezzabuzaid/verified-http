@@ -1,5 +1,6 @@
 import type { BoolTerm, Smt } from '../../src/smt/smt.ts';
-import { Symbolic } from '../../src/symbolic/symbolic.ts';
+import { asSymbolic } from '../../src/symbolic/symbolic.ts';
+import type { Symbolic } from '../../src/symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../../src/symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../../src/symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../../src/symbolic/symbolic-integer.ts';
@@ -26,8 +27,10 @@ export class Likeness {
 
   /** False when the two can never be the same. True when they are the same as soon as the statements hold. */
   matches(checked: unknown, plain: unknown): boolean {
-    if (checked instanceof Symbolic) {
-      const statement = isExactly(this.#smt, checked, plain);
+    if (plain instanceof Promise) throw new TypeError('the judge cannot see into a promise inside a result: the snippet must await it');
+    const symbolic = asSymbolic(checked);
+    if (symbolic) {
+      const statement = isExactly(this.#smt, symbolic, plain);
       if (statement) this.statements.push(statement);
       return statement !== undefined;
     }

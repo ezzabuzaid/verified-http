@@ -3,7 +3,7 @@ import { StillWorld } from './worlds.ts';
 import type { World } from './worlds.ts';
 
 /**
- * A piece of ordinary JavaScript: the body of a handler that gets two values of one kind, `v` and `w`.
+ * A piece of ordinary JavaScript: the body of a handler that gets two values of one kind, `v` and `w`, and the context `c` of its route.
  * `AA`, `BB` and `TEST(x)` in its code stand for what the kind says.
  */
 export interface Snippet {

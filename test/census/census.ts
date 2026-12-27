@@ -1,6 +1,6 @@
 import { Deadline } from '../../src/host/deadline.ts';
 import { startSmt } from '../../src/smt/smt.ts';
-import { Judge, NotLoaded, Silent } from './judge.ts';
+import { Judge, NotDecided, NotLoaded, Silent } from './judge.ts';
 import type { Outcome } from './judge.ts';
 import type { Kind } from './kinds.ts';
 import { describeSnippet } from './snippet.ts';
@@ -21,9 +21,9 @@ export class Census {
     this.#entries = entries;
   }
 
-  /** The entries that must not exist: a SILENT one, and code that the rewrite broke, about which nothing is known. */
+  /** The entries that must not exist: a SILENT one, and those about which nothing is known, because the rewrite broke the code or the solver gave no answer. */
   get wrong(): readonly Entry[] {
-    return this.#entries.filter(({ outcome }) => outcome instanceof Silent || outcome instanceof NotLoaded);
+    return this.#entries.filter(({ outcome }) => outcome instanceof Silent || outcome instanceof NotLoaded || outcome instanceof NotDecided);
   }
 
   describe(): string {

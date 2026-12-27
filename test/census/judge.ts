@@ -1,12 +1,15 @@
 import { Decisions, Execution, executions, Unsupported } from '../../src/check/execution.ts';
+import type { Obligation } from '../../src/check/execution.ts';
 import { DeadlineExceeded } from '../../src/host/deadline.ts';
 import type { Deadline } from '../../src/host/deadline.ts';
-import { Satisfiable } from '../../src/smt/smt.ts';
+import { Satisfiable, Undecided } from '../../src/smt/smt.ts';
 import type { BoolTerm, Smt } from '../../src/smt/smt.ts';
-import { Returned, show, Threw } from './ending.ts';
+import { asSymbolic } from '../../src/symbolic/symbolic.ts';
+import { show } from './ending.ts';
 import type { Ending } from './ending.ts';
 import type { Kind } from './kinds.ts';
 import { isExactly, Likeness } from './likeness.ts';
+import { runAsRoute } from './route.ts';
 import type { Snippet } from './snippet.ts';
 import type { Handler, SnippetLoader } from './snippet-loader.ts';
 
@@ -43,6 +46,19 @@ export class Silent {
   }
 }
 
+/** The solver stopped without an answer to a question of the judge, so nothing is known about the snippet. */
+export class NotDecided {
+  readonly question: string;
+
+  constructor(question: string) {
+    this.question = question;
+  }
+
+  describe(): string {
+    return `NOT DECIDED: ${this.question}`;
+  }
+}
+
 /** The rewritten code is not a module that JavaScript can load, though the plain code is. */
 export class NotLoaded {
   readonly error: unknown;
@@ -56,11 +72,12 @@ export class NotLoaded {
   }
 }
 
-export type Outcome = Refused | Followed | Silent | NotLoaded;
+export type Outcome = Refused | Followed | Silent | NotDecided | NotLoaded;
 
-/** One symbolic path through a snippet: what must be true to take it, and how it ends. */
+/** One symbolic path through a snippet: what must be true to take it, what the checker must show about it, and how it ends. */
 interface Path {
   readonly conditions: readonly BoolTerm[];
+  readonly obligations: readonly Obligation[];
   readonly ending: Ending;
 }
 
@@ -68,6 +85,7 @@ interface Path {
  * Says what the checker does with a snippet.
  * The rewritten snippet runs on every symbolic path. Then the plain snippet runs on plain inputs.
  * For each plain result the solver answers whether one of the paths can give it for these inputs.
+ * A path with an obligation that does not hold for these inputs is refused for them, as the prover makes such a route UNKNOWN.
  */
 export class Judge {
   readonly #smt: Smt;
@@ -94,18 +112,20 @@ export class Judge {
     const paths = await this.#paths(rewritten, kind);
     if (paths instanceof Refused) return paths;
 
+    let refused: Refused | undefined;
     // Every pair comes twice: code that keeps something between requests can answer the second time in another way.
     for (const [index, [v, w]] of [...kind.pairs(), ...kind.pairs()].entries()) {
       const request = index + 1;
       await world.enter(request);
       const inputs = `request ${request}, v=${show(v)}, w=${show(w)}`;
       const given = [this.#input(kind, 'v', v), this.#input(kind, 'w', w)];
-      const ending = await this.#run(plain, v, w);
-      if (await this.#isPossible(ending, given, paths)) continue;
-      const checked = new Set(paths.map((path) => path.ending.describe()));
-      return new Silent(`${inputs}: JavaScript ${ending.describe()}; checker ${[...checked].slice(0, 3).join(' or ')}`);
+      const ending = await this.#deadline.race(runAsRoute(plain, v, w));
+      const outcome = await this.#compare(ending, given, paths, inputs);
+      if (outcome instanceof Silent || outcome instanceof NotDecided) return outcome;
+      // The other inputs can keep the obligation, and a route can allow only those. So the judge looks at them too.
+      if (outcome instanceof Refused) refused ??= outcome;
     }
-    return new Followed();
+    return refused ?? new Followed();
   }
 
   /** Runs the snippet once for each path, as the checker runs a route. */
@@ -114,8 +134,8 @@ export class Judge {
     for (let decisions: Decisions | undefined = new Decisions(); decisions; ) {
       const execution: Execution = new Execution(this.#smt, decisions, this.#smt.int('now'));
       try {
-        const ending = await executions.run(execution, () => this.#run(handler, kind.symbolic(this.#smt, 'v'), kind.symbolic(this.#smt, 'w')));
-        paths.push({ conditions: execution.path, ending });
+        const ending = await executions.run(execution, () => this.#deadline.race(runAsRoute(handler, kind.symbolic(this.#smt, 'v'), kind.symbolic(this.#smt, 'w'))));
+        paths.push({ conditions: execution.path, obligations: execution.obligations, ending });
       } catch (error) {
         if (!(error instanceof DeadlineExceeded)) throw error;
         execution.abandon('the handler did not finish in time');
@@ -127,30 +147,55 @@ export class Judge {
     return paths;
   }
 
-  /** @throws DeadlineExceeded when the handler does not end */
-  async #run(handler: Handler, v: unknown, w: unknown): Promise<Ending> {
-    try {
-      return new Returned(await this.#deadline.race((async () => handler(v, w))()));
-    } catch (error) {
-      if (error instanceof DeadlineExceeded) throw error;
-      return new Threw(error);
-    }
-  }
-
   #input(kind: Kind, name: string, plain: unknown): BoolTerm {
-    const statement = isExactly(this.#smt, kind.symbolic(this.#smt, name), plain);
+    const symbolic = asSymbolic(kind.symbolic(this.#smt, name));
+    const statement = symbolic && isExactly(this.#smt, symbolic, plain);
     if (statement === undefined) throw new TypeError(`${show(plain)} is not a value of the kind ${kind.name}`);
     return statement;
   }
 
-  async #isPossible(ending: Ending, given: readonly BoolTerm[], paths: readonly Path[]): Promise<boolean> {
+  /** Says what the paths make of one plain result. */
+  async #compare(ending: Ending, given: readonly BoolTerm[], paths: readonly Path[], inputs: string): Promise<Outcome> {
+    let refused: Refused | undefined;
+    const limits = new Set<string>();
     for (const path of paths) {
-      if (path.ending.constructor !== ending.constructor) continue;
-      const likeness = new Likeness(this.#smt);
-      if (!likeness.matches(path.ending.value, ending.value)) continue;
-      if (path.conditions.length === 0 && likeness.statements.length === 0) return true;
-      if ((await this.#smt.solve([...path.conditions, ...given, ...likeness.statements])) instanceof Satisfiable) return true;
+      const unmet = await this.#unmetObligation(path, given);
+      if (unmet instanceof Undecided) limits.add(unmet.describe());
+      else if (unmet) {
+        refused ??= new Refused(`${inputs}: the checker cannot show that ${unmet.description}`);
+        continue;
+      }
+      const possible = await this.#isPossible(path, ending, given);
+      if (possible instanceof Undecided) limits.add(possible.describe());
+      else if (possible) return new Followed();
     }
-    return false;
+    if (refused) return refused;
+    if (limits.size > 0) return new NotDecided(`${inputs}: ${[...limits].join('; ')}`);
+    const checked = new Set(paths.map((path) => path.ending.describe()));
+    return new Silent(`${inputs}: JavaScript ${ending.describe()}; checker ${[...checked].slice(0, 3).join(' or ')}`);
+  }
+
+  /** The first obligation of a path that does not hold for the inputs. */
+  async #unmetObligation(path: Path, given: readonly BoolTerm[]): Promise<Obligation | Undecided | undefined> {
+    for (const obligation of path.obligations) {
+      const fails = await this.#canHold([...obligation.path, ...given, this.#smt.not(obligation.holds)]);
+      if (fails instanceof Undecided) return fails;
+      if (fails) return obligation;
+    }
+    return undefined;
+  }
+
+  async #isPossible(path: Path, ending: Ending, given: readonly BoolTerm[]): Promise<boolean | Undecided> {
+    if (path.ending.constructor !== ending.constructor) return false;
+    const likeness = new Likeness(this.#smt);
+    if (!likeness.matches(path.ending.value, ending.value)) return false;
+    if (path.conditions.length === 0 && likeness.statements.length === 0) return true;
+    return this.#canHold([...path.conditions, ...given, ...likeness.statements]);
+  }
+
+  /** Whether all the statements can be true at once. */
+  async #canHold(statements: readonly BoolTerm[]): Promise<boolean | Undecided> {
+    const answer = await this.#smt.solve(statements);
+    return answer instanceof Undecided ? answer : answer instanceof Satisfiable;
   }
 }

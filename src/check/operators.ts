@@ -1,6 +1,6 @@
 import { RowSweep } from '../store/symbolic/row-sweep.ts';
 import type { LoopFacts } from '../store/symbolic/row-sweep.ts';
-import { assertUsable, Symbolic } from '../symbolic/symbolic.ts';
+import { assertUsable, asSymbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
@@ -72,8 +72,10 @@ export class Operators {
   op(operator: string, left: unknown, right: unknown): unknown {
     this.#usable(left);
     this.#usable(right);
-    if (left instanceof Symbolic) return left.binary(operator, right, 'left');
-    if (right instanceof Symbolic) return right.binary(operator, left, 'right');
+    const symbolicLeft = asSymbolic(left);
+    if (symbolicLeft) return symbolicLeft.binary(operator, right, 'left');
+    const symbolicRight = asSymbolic(right);
+    if (symbolicRight) return symbolicRight.binary(operator, left, 'right');
     const plain = PLAIN[operator];
     return plain ? plain(left, right) : refuse(`the operator "${operator}"`);
   }
@@ -81,26 +83,26 @@ export class Operators {
   not(value: unknown): unknown {
     this.#usable(value);
     if (value instanceof SymbolicBoolean) return value.not();
-    return value instanceof Symbolic ? refuse('"!" on a value that is not a condition') : !value;
+    return asSymbolic(value) ? refuse('"!" on a value that is not a condition') : !value;
   }
 
   and(left: unknown, right: () => unknown): unknown {
     this.#usable(left);
     if (left instanceof SymbolicBoolean) return left.and(right());
-    return left instanceof Symbolic ? refuse('"&&" on a value that is not a condition') : left && right();
+    return asSymbolic(left) ? refuse('"&&" on a value that is not a condition') : left && right();
   }
 
   or(left: unknown, right: () => unknown): unknown {
     this.#usable(left);
     if (left instanceof SymbolicBoolean) return left.or(right());
-    return left instanceof Symbolic ? refuse('"||" on a value that is not a condition') : left || right();
+    return asSymbolic(left) ? refuse('"||" on a value that is not a condition') : left || right();
   }
 
   /** The condition of an `if`, a `? :` or a loop. */
   branch(condition: unknown): boolean {
     this.#usable(condition);
     if (condition instanceof SymbolicBoolean) return (this.#executions.current() ?? refuse('an invariant must be a plain condition, without "if" or "? :"')).decide(condition.term);
-    return condition instanceof Symbolic ? refuse('a condition on a value that is not true or false') : Boolean(condition);
+    return asSymbolic(condition) ? refuse('a condition on a value that is not true or false') : Boolean(condition);
   }
 
   /** The thing that a `for…of` loop reads. */
@@ -133,7 +135,7 @@ export class Operators {
     if (parts.length === 0) return execution ? new SymbolicDate(execution.smt, execution.clock, undefined) : new Date(this.#clock.now());
     if (first instanceof SymbolicDate) return first;
     if (first instanceof SymbolicInteger && execution) return new SymbolicDate(execution.smt, first.term, first.scope);
-    if (parts.some((part) => part instanceof Symbolic)) return refuse('new Date() with a symbolic part other than a number of milliseconds');
+    if (parts.some((part) => asSymbolic(part) !== undefined)) return refuse('new Date() with a symbolic part other than a number of milliseconds');
     return Reflect.construct(Date, parts);
   }
 

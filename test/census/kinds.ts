@@ -1,5 +1,6 @@
 import type { Smt } from '../../src/smt/smt.ts';
 import type { Symbolic } from '../../src/symbolic/symbolic.ts';
+import { SymbolicBoolean } from '../../src/symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../../src/symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../../src/symbolic/symbolic-integer.ts';
 import { SymbolicString } from '../../src/symbolic/symbolic-string.ts';
@@ -42,7 +43,7 @@ export const truth: Kind = {
   first: 'true',
   second: 'false',
   condition: (variable) => variable,
-  symbolic: (smt, name) => new SymbolicInteger(smt, smt.int(name), undefined).binary('>', 2, 'left'),
+  symbolic: (smt, name) => new SymbolicBoolean(smt, smt.int(name).gt(smt.intValue(2)), undefined),
   pairs: () => [[true, true], [true, false], [false, true], [false, false]],
 };
 
