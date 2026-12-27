@@ -36,7 +36,7 @@ export interface TurnRecord {
  * Then the sweep states the effect for all rows at once:
  * "each row that passes the filter and takes path 1 gets these values, path 2 those, …".
  * This is sound only when the body changes nothing but its own row and what it made itself, and when it runs to its end for every row.
- * Both are decided while the body runs: the sweep refuses a loop that ends early (`#stopEarly` has the one exception), and `Operators.changes` and `Operators.changed` refuse a write to something older than the turn.
+ * Both are decided while the body runs: the sweep refuses a loop that ends early (`#stopEarly` has the one exception), and the front end that runs the body refuses a write to something older than the turn: the executor in `Operators.changes` and `Operators.changed`, the interpreter in `Calls.change` through `TurnFrame`.
  */
 export class RowSweep implements Scope, RowDecider {
   readonly table: string;

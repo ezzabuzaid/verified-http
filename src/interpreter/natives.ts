@@ -1,5 +1,5 @@
 import { appErrors } from '../check/app-errors.ts';
-import { holdsRows, isList, isPlainDate } from '../check/contents.ts';
+import { isList, isPlainDate } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
 import { Refusal } from '../check/refusal.ts';
 import { asSymbolic } from '../symbolic/symbolic.ts';
@@ -256,8 +256,8 @@ function readResult(result: unknown, reads: Reading, name: string, line: Line): 
     case 'a list':
       // A list of a library is a list for JavaScript, and an object of the checker here.
       if (result instanceof Foreign) return result.refuseUse(line);
-      // The rows of `where()` are a list in a real request, and an object of the checker here.
-      return holdsRows(result) ? refuse(`${name} takes the rows of a table apart, and their number is not known${line.describe()}`) : result;
+      // The rows of `where()` are an iterator, in a real request too, and `flatMap()` leaves an iterator whole.
+      return result;
     case 'nothing':
       return result;
   }

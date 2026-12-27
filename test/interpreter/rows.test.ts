@@ -57,6 +57,55 @@ void test.each(
     }),
 );
 
+// JavaScript takes only lists apart, so an iterator in a list stays whole, and so do the rows in interpreted code. Each `list` holds the rows as its one element.
+void test.each(
+  [
+    '[rows].flatMap((each) => each)',
+    '[rows].flatMap((each) => [each])',
+    '[1].flatMap(() => rows)',
+    '[].concat(rows)',
+    '[].concat([rows])',
+    '[rows].concat([])',
+    '[[rows]].flat()',
+    '[[[rows]]].flat(5)',
+    '[...[rows]]',
+    'Array.from([rows])',
+    'Array.from([rows].values())',
+    'Array.of(rows)',
+  ],
+  (list) =>
+    test(`interpreter: the rows of where() stay whole in ${list}`, async () => {
+      const { tables } = new SqliteDatabase(schema).begin();
+      const real = await tables['tasks']?.where(() => true);
+
+      const made: unknown = new Function('rows', `return ${list};`)(real);
+      const right = await verdictOf(`${ROWS} const all = ${list}; if (all.length !== 1) await tasks.insert(wrong); for (const row of all[0]) await tasks.update(row.id, { done: 0 });`);
+      const counted = await verdictOf(`${ROWS} if (${list}.length === 1) await tasks.insert(wrong);`);
+      const written = await verdictOf(`${ROWS} for (const row of ${list}[0]) await tasks.update(row.id, wrong);`);
+
+      assert.ok(Array.isArray(made) && made.length === 1 && made[0] === real);
+      assert.deepEqual([right, counted, written], ['PROVED', 'VIOLATED', 'VIOLATED']);
+    }),
+);
+
+// Each of these takes the rows themselves apart or reads them twice. A real request breaks the invariant in the first four.
+void test.each(
+  [
+    { body: `${ROWS} for (const row of [rows].flatMap((each) => [...each])) await tasks.update(row.id, wrong);`, reason: 'the interpreter does not go through the elements of the rows of where()' },
+    { body: `${ROWS} for (const row of [rows].flatMap((each) => Array.from(each))) await tasks.update(row.id, wrong);`, reason: 'the interpreter does not call Array.from with an object that it cannot look into' },
+    { body: `${ROWS} for (const row of [].concat([...rows])) await tasks.update(row.id, wrong);`, reason: 'the interpreter does not go through the elements of the rows of where()' },
+    { body: `${ROWS} for (const row of [Array.from(rows)].flat()) await tasks.update(row.id, wrong);`, reason: 'the interpreter does not call Array.from with an object that it cannot look into' },
+    { body: `${ROWS} for (const row of [].concat(rows)) await tasks.update(row.id, wrong);`, reason: 'the interpreter has no model for the property "id" of the rows of where()' },
+    { body: `${ROWS} const [first, second] = [rows].concat(rows); for (const row of first); for (const row of second);`, reason: 'the rows of where() are read a second time' },
+  ],
+  ({ body, reason }) =>
+    test(`interpreter: the rows of where() in a list are not taken apart: ${body}`, async () => {
+      const found = await verdictOf(body);
+
+      assert.equal(found.slice(0, 9 + reason.length), `UNKNOWN: ${reason}`);
+    }),
+);
+
 void test('the real store gives an iterator over the rows of that moment, which is read once', async () => {
   const { tables } = new SqliteDatabase(schema).begin();
   const notes = tables['notes'];

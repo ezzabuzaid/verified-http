@@ -31,7 +31,7 @@ export const schema = database({
 export const DONE_WITHIN_TOTAL = '(db) => db.tasks.every((task) => task.done <= task.total)';
 
 /** What stands at the top of those apps. */
-const MODULE = 'const every = (task) => task.done >= 0; const wrong = { total: 0, done: 1 };';
+export const MODULE = 'const every = (task) => task.done >= 0; const wrong = { total: 0, done: 1 };';
 
 function read(body: string): FunctionTree {
   return readHandler(`export default async function handler(tasks: any, notes: any, c: any) { ${MODULE}\n${body}\n}`, 'orders.ts');

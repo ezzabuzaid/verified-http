@@ -9,7 +9,11 @@
     "census:accept:interpreter": "node test/census/accept.ts interpreter",
     "compare": "node test/compare/compare.ts",
     "compare:census": "node test/compare/compare-census.ts",
-    "check": "node src/cli/check.ts"
+    "fuzz": "npm run fuzz:async && npm run fuzz:rows && npm run fuzz:tables",
+    "fuzz:async": "node test/fuzz/async.ts",
+    "fuzz:rows": "node test/fuzz/rows.ts",
+    "fuzz:tables": "node test/fuzz/tables.ts",
+    "check":"node src/cli/check.ts"
   },
   "dependencies": {
     "hono": "5.0.6",

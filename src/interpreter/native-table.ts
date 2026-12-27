@@ -1,5 +1,5 @@
 import { errorClasses } from '../check/contents.ts';
-import { eachOutside, entries, errorsAndMessage, lightReceiver, list, message, newList, noRows, nothing, places, plainCall, plainDateCall, plainValues, source, together } from './looks.ts';
+import { eachOutside, entries, errorsAndMessage, lightReceiver, list, message, newList, noForeign, nothing, places, plainCall, plainDateCall, plainValues, source, together } from './looks.ts';
 import type { Look } from './looks.ts';
 
 /** A function of JavaScript or of Node.js, as an app can call it. */
@@ -129,8 +129,8 @@ class NativeTable {
     lists(moving(together(list, places(0, 2)), false), ['at']);
     lists(moving(together(list, places(0, 2)), true), ['slice', 'toSpliced']);
     lists(moving(together(list, places(0, 1)), true), ['with']);
-    lists(moving(together(list, noRows), true), ['concat']);
-    lists(moving(together(list, noRows, places(0, 1), lightReceiver), true), ['flat']);
+    lists(moving(together(list, noForeign), true), ['concat']);
+    lists(moving(together(list, noForeign, places(0, 1), lightReceiver), true), ['flat']);
     lists(moving(list, false, 'its receiver'), ['pop', 'push', 'reverse', 'shift', 'unshift']);
     lists(moving(together(list, places(0, 2)), true, 'its receiver'), ['splice']);
     lists(moving(together(list, places(0, 3)), false, 'its receiver'), ['copyWithin']);

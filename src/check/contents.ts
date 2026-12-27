@@ -66,7 +66,7 @@ export function listOutsideOf(value: unknown): Contents {
 
 /**
  * Whether a list has the rows of `where()` as an element, or a list in it has.
- * A real request has a list there, and the checker has an object of its own. So a function that takes lists apart would leave it whole.
+ * They are an iterator, in a real request too, and a function that takes lists apart leaves an iterator whole. The checker refuses it all the same, because it does not follow the rows inside another value.
  */
 export function holdsRows(value: unknown): boolean {
   const seen = new Set<unknown>();

@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { contentsOf, holdsRows, isList, isPlainDate, listOutsideOf, outsideOf } from '../check/contents.ts';
+import { contentsOf, isList, isPlainDate, listOutsideOf, outsideOf } from '../check/contents.ts';
 import type { Contents } from '../check/contents.ts';
 import { holdsForeign } from './library.ts';
 
@@ -107,11 +107,8 @@ export function places(start: number, end: number): Look {
   return (_receiver, values) => plainObstacle(values.slice(start, end));
 }
 
-/** The rows of a table, or a value of a library, must not stand where the function takes a list apart. */
-export const noRows: Look = (receiver, values) => {
-  if (holdsForeign([receiver, ...values])) return 'unreadable';
-  return holdsRows([receiver, ...values]) ? 'unknown value' : undefined;
-};
+/** A value of a library must not stand where the function takes a list apart. The rows of `where()` may: they are an iterator, and the function leaves an iterator whole. */
+export const noForeign: Look = (receiver, values) => (holdsForeign([receiver, ...values]) ? 'unreadable' : undefined);
 
 /** The function goes through the lists inside its receiver. */
 export const lightReceiver: Look = (receiver) => (isTooLarge(receiver) ? 'too large' : undefined);
