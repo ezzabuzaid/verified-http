@@ -126,7 +126,8 @@ void test.each(
     { body: 'const f = () => 1; return f.name;', why: 'the interpreter has no model for the property "name" of a function' },
     // Objects that are not a plain list or object.
     { v: () => new Order(), body: 'return v.total;', why: 'the interpreter has no model for the property "total" of an object of a class' },
-    { v: () => new Map(), body: 'return v.size;', why: 'the interpreter has no model for the property "size" of an object of a class' },
+    { v: () => new Map(), body: 'return v.get;', why: 'the interpreter has no model for the property "get" of a map' },
+    { v: () => new WeakMap(), body: 'return v.get;', why: 'the interpreter has no model for the property "get" of an object of a class' },
     { v: () => Object.create({ a: 1 }), body: 'return v.a;', why: 'the interpreter has no model for the property "a" of an object of a class' },
     { v: () => new Proxy({ a: 1 }, {}), body: 'return v.a;', why: 'the interpreter has no model for the property "a" of an object of a class' },
     { v: () => new Error('no'), body: 'return v.message;', why: 'the interpreter has no model for the property "message" of an object of a class' },

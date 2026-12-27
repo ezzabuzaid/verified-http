@@ -1,12 +1,14 @@
 import { refuse } from '../check/execution.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
 import { isAppFunction, makeFunctionOf } from './functions.ts';
+import { callValue, construct, globalOf, methodOf } from './natives.ts';
+import type { Method } from './natives.ts';
 import { binary, binaryModel, isMissing, joined, unary, unaryModel } from './operators.ts';
 import { assigning, destinationOf } from './patterns.ts';
 import type { Destination } from './patterns.ts';
 import { deleteProperty, elementsOf, entriesOf, foreseeProperty, hasProperty, makeList, makeObject, propertyName, readProperty, writeProperty } from './properties.ts';
 import type { Scope } from './scope.ts';
-import type { Call, Expression, Logical, LogicalAssignment, LogicalOperator, Member, Name, Property, Spread, Update } from './tree.ts';
+import type { Call, Chain, Expression, Line, Logical, LogicalAssignment, LogicalOperator, Member, Name, New, Property, Spread, Template, Update } from './tree.ts';
 import { truth } from './values.ts';
 
 /**
@@ -35,7 +37,9 @@ function unknownName({ name, line }: Name): never {
 function readName(name: Name, scope: Scope): unknown {
   const cell = scope.find(name.name);
   if (cell) return cell.read();
-  return name.name === 'undefined' ? undefined : unknownName(name);
+  if (name.name === 'undefined') return undefined;
+  const global = globalOf(name.name);
+  return global ? global.value : unknownName(name);
 }
 
 /** A value that is known to be there, `undefined` too. */
@@ -80,6 +84,10 @@ function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
     case 'list':
     case 'object':
     case 'call':
+    case 'new':
+    case 'present':
+    case 'chain':
+    case 'template':
     case 'function':
     case 'assignment':
     case 'compound assignment':
@@ -162,11 +170,61 @@ function describeCallee(callee: Expression): string {
   return callee.name.kind === 'literal' ? `${object}.${String(callee.name.value)}` : `${object}[…]`;
 }
 
+/** What a call calls: a function that the app has as a value, with the object in front of it, or a method of JavaScript. */
+type Callee = { readonly kind: 'value'; readonly called: unknown; readonly receiver: unknown } | { readonly kind: 'method'; readonly method: Method };
+
+function calleeOf(callee: Expression, scope: Scope): Callee {
+  if (callee.kind === 'present') {
+    const found = calleeOf(callee.value, scope);
+    if (found.kind === 'value') endWhenMissing(found.called, callee.line);
+    return found;
+  }
+  if (callee.kind !== 'member') return { kind: 'value', called: evaluate(callee, scope), receiver: undefined };
+  const receiver = evaluate(callee.object, scope);
+  const name = evaluate(callee.name, scope);
+  const method = methodOf(receiver, name);
+  return method ? { kind: 'method', method } : { kind: 'value', called: readProperty(receiver, name, callee.line), receiver };
+}
+
 function evaluateCall({ callee, values, line }: Call, scope: Scope): unknown {
-  const called = evaluate(callee, scope);
+  const found = calleeOf(callee, scope);
   const given = makeList(valuesOf(values, scope), line);
-  if (!isAppFunction(called)) return refuse(`the interpreter does not call "${describeCallee(callee)}", which is no function of the app${line.describe()}`);
-  return called(...given);
+  if (found.kind === 'method') return found.method(given, line);
+  if (isAppFunction(found.called)) return found.called(...given);
+  const result = callValue(found.called, found.receiver, given, line);
+  return result ? result.value : refuse(`the interpreter does not call "${describeCallee(callee)}", which is no function of the app${line.describe()}`);
+}
+
+function evaluateNew({ callee, values, line }: New, scope: Scope): unknown {
+  const called = evaluate(callee, scope);
+  const made = construct(called, makeList(valuesOf(values, scope), line), line);
+  return made ? made.value : refuse(`the interpreter does not make a new "${describeCallee(callee)}"${line.describe()}`);
+}
+
+/** Ends the nearest optional chain. It is no `Thrown`, so no code of the app sees it. */
+class ChainEnded {}
+
+function endWhenMissing(value: unknown, line: Line): void {
+  if (isMissing(value, line, '?.')) throw new ChainEnded();
+}
+
+function evaluateChain({ links }: Chain, scope: Scope): unknown {
+  try {
+    return evaluate(links, scope);
+  } catch (error) {
+    if (error instanceof ChainEnded) return undefined;
+    throw error;
+  }
+}
+
+/** Each value becomes a text before the next one runs, as in JavaScript. */
+function evaluateTemplate({ start, parts, line }: Template, scope: Scope): unknown {
+  let text: unknown = start;
+  for (const part of parts) {
+    text = binary('+', text, evaluate(part.value, scope), line);
+    text = binary('+', text, part.text, line);
+  }
+  return text;
 }
 
 /** The value of an expression. Its parts run from left to right, as in JavaScript. */
@@ -194,6 +252,17 @@ export function evaluate(expression: Expression, scope: Scope): unknown {
       return readProperty(evaluate(expression.object, scope), evaluate(expression.name, scope), expression.line);
     case 'call':
       return evaluateCall(expression, scope);
+    case 'new':
+      return evaluateNew(expression, scope);
+    case 'present': {
+      const value = evaluate(expression.value, scope);
+      endWhenMissing(value, expression.line);
+      return value;
+    }
+    case 'chain':
+      return evaluateChain(expression, scope);
+    case 'template':
+      return evaluateTemplate(expression, scope);
     case 'function':
       return makeFunctionOf(expression, scope);
     case 'assignment': {

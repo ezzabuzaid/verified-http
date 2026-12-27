@@ -104,6 +104,32 @@ export interface Call extends Located {
   readonly values: readonly (Expression | Spread)[];
 }
 
+/** `new Class(value)`. */
+export interface New extends Located {
+  readonly kind: 'new';
+  readonly callee: Expression;
+  readonly values: readonly (Expression | Spread)[];
+}
+
+/** What stands in front of a `?.`: `a` in `a?.b`, `a[0]` in `a[0]?.()`. A missing value ends the chain around it. */
+export interface Present extends Located {
+  readonly kind: 'present';
+  readonly value: Expression;
+}
+
+/** A whole optional chain such as `a?.b.c()`. It gives `undefined` when one of its `present` parts ends it. Parentheses end a chain: `(a?.b).c` is a read of `c` of a chain. */
+export interface Chain extends Located {
+  readonly kind: 'chain';
+  readonly links: Expression;
+}
+
+/** `${a} and ${b}` in back quotes: a first text, and then each value with the text behind it. */
+export interface Template extends Located {
+  readonly kind: 'template';
+  readonly start: string;
+  readonly parts: readonly { readonly value: Expression; readonly text: string }[];
+}
+
 /** An arrow, or a function that stands as a value. Only the second can have a name. */
 export interface FunctionExpression extends Located {
   readonly kind: 'function';
@@ -164,7 +190,7 @@ export interface In extends Located {
 
 export type Expression =
   | Literal | Name | Binary | Logical | Unary | Conditional
-  | List | ObjectLiteral | Member | Call | FunctionExpression
+  | List | ObjectLiteral | Member | Call | New | Present | Chain | Template | FunctionExpression
   | Assignment | CompoundAssignment | LogicalAssignment | Update | Sequence | Delete | In;
 
 /** One target alone: a name, or in an assignment also a property. */

@@ -86,7 +86,8 @@ export function conditionOf(value: unknown): Condition | undefined {
   return asSymbolic(value) ? undefined : Boolean(value);
 }
 
-function asCondition(value: unknown): SymbolicBoolean {
+/** What a comparison with an unknown value gave. */
+export function asCondition(value: unknown): SymbolicBoolean {
   if (value instanceof SymbolicBoolean) return value;
   throw new TypeError('a comparison of an unknown value gave no condition');
 }

@@ -161,7 +161,7 @@ export function unaryModel(operator: UnaryOperator, value: unknown): Model | und
   }
 }
 
-function refuseOn(operator: BinaryOperator | UnaryOperator | '??', value: unknown, line: Line): never {
+function refuseOn(operator: BinaryOperator | UnaryOperator | '??' | '?.', value: unknown, line: Line): never {
   return refuse(`the interpreter has no model for "${operator}" on ${kindOf(value)}${line.describe()}`);
 }
 
@@ -183,11 +183,24 @@ export function unary(operator: UnaryOperator, value: unknown, line: Line): unkn
   return model ? model.compute() : refuseOn(operator, value, line);
 }
 
-/** Whether `value ?? …` goes on to its right side. A field that a request may leave out has an unknown value too, so an unknown value has no model here. */
-export function isMissing(value: unknown, line: Line): boolean {
+/**
+ * Whether `value ?? …` goes on to its right side, and whether `value?.…` ends.
+ * A field that a request may leave out has an unknown value too, so an unknown value has no model here.
+ */
+export function isMissing(value: unknown, line: Line, operator: '??' | '?.' = '??'): boolean {
   use(value);
-  if (asSymbolic(value)) return refuseOn('??', value, line);
+  if (asSymbolic(value)) return refuseOn(operator, value, line);
   return value === undefined || value === null;
+}
+
+/**
+ * Whether two values are the same for `includes` and `has`: as `===` says it, but NaN is NaN.
+ * No model says that of an unknown decimal number and NaN, or of two unknown ones, because each can be NaN.
+ */
+export function sameValue(left: unknown, right: unknown): Condition | undefined {
+  if ([left, right].every((value) => value instanceof SymbolicFloat || Number.isNaN(value))) return undefined;
+  const same = binaryModel('===', left, right)?.compute();
+  return typeof same === 'boolean' || same instanceof SymbolicBoolean ? same : undefined;
 }
 
 /** Whether a default takes the place of a value: `{ a = 1 }` or `(a = 1) => …`. JavaScript uses it for `undefined` only, and an unknown value can be a field that a request left out. */

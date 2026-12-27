@@ -17,7 +17,8 @@ const appFunctions = new WeakSet<object>();
  */
 const DEEPEST_CALL = 50;
 
-function isFullStack(error: unknown): boolean {
+/** Whether an error says that the stack of the host is full. The interpreter needs more of it than the app would, so this is no error of the app. */
+export function isFullStack(error: unknown): boolean {
   return error instanceof RangeError && error.message === 'Maximum call stack size exceeded';
 }
 

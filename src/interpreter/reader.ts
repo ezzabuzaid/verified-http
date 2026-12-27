@@ -508,7 +508,52 @@ class Reader {
     });
   }
 
+  /** An optional chain is one expression around all its links, because a missing value ends all of them. */
   #expression(expression: ts.Expression): Expression {
+    return ts.isOptionalChain(expression) ? { kind: 'chain', links: this.#link(expression), line: this.#file.lineOf(expression) } : this.#outsideChain(expression);
+  }
+
+  /** What stands in front of a link of a chain, or in front of a plain `.`: the link before it, or an expression of its own. */
+  #link(expression: ts.Expression): Expression {
+    if (!ts.isOptionalChain(expression)) return this.#expression(expression);
+    const line = this.#file.lineOf(expression);
+    if (ts.isPropertyAccessExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        parts.takeFlag('OptionalChain');
+        const object = this.#asked(this.#link(parts.take('expression')), parts.take('questionDotToken'));
+        const name = parts.take('name');
+        return { kind: 'member', object, name: ts.isIdentifier(name) ? this.#propertyName(name) : this.#unknown(name), line };
+      });
+    }
+    if (ts.isElementAccessExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        parts.takeFlag('OptionalChain');
+        const object = this.#asked(this.#link(parts.take('expression')), parts.take('questionDotToken'));
+        return { kind: 'member', object, name: this.#expression(parts.take('argumentExpression')), line };
+      });
+    }
+    if (ts.isCallExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        parts.takeFlag('OptionalChain');
+        parts.take('typeArguments');
+        const callee = this.#asked(this.#link(parts.take('expression')), parts.take('questionDotToken'));
+        return { kind: 'call', callee, values: parts.take('arguments').map((each) => this.#element(each)), line };
+      });
+    }
+    return this.#parts(expression, (parts) => {
+      parts.takeFlag('OptionalChain');
+      return this.#link(parts.take('expression'));
+    });
+  }
+
+  /** `value?.`, or the value alone when no `?.` stands behind it. */
+  #asked(value: Expression, question: ts.QuestionDotToken | undefined): Expression {
+    if (!question) return value;
+    this.#token(question);
+    return { kind: 'present', value, line: value.line };
+  }
+
+  #outsideChain(expression: ts.Expression): Expression {
     const line = this.#file.lineOf(expression);
     if (ts.isParenthesizedExpression(expression)) return this.#parts(expression, (parts) => this.#expression(parts.take('expression')));
     if (ts.isIdentifier(expression)) return { kind: 'name', name: this.#text(expression), line };
@@ -553,6 +598,22 @@ class Reader {
       return this.#parts(expression, (parts) => {
         parts.take('typeArguments');
         return { kind: 'call', callee: this.#expression(parts.take('expression')), values: parts.take('arguments').map((each) => this.#element(each)), line };
+      });
+    }
+    if (ts.isNewExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        parts.take('typeArguments');
+        // `new Date` has no list of arguments at all.
+        return { kind: 'new', callee: this.#expression(parts.take('expression')), values: (parts.take('arguments') ?? []).map((each) => this.#element(each)), line };
+      });
+    }
+    if (ts.isTemplateExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        const start = this.#parts(parts.take('head'), (head) => head.take('text'));
+        const spans = parts.take('templateSpans').map((span) =>
+          this.#parts(span, (own) => ({ value: this.#expression(own.take('expression')), text: this.#parts(own.take('literal'), (literal) => literal.take('text')) })),
+        );
+        return { kind: 'template', start, parts: spans, line };
       });
     }
     if (ts.isArrowFunction(expression)) {

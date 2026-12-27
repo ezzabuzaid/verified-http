@@ -8,7 +8,7 @@ FOLLOWED    | integer | switch (true) { case TEST(v): return 'yes'; default: ret
 FOLLOWED    | decimal | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
 FOLLOWED    | text    | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
 FOLLOWED    | truth   | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
-REFUSED     | date    | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
+FOLLOWED    | date    | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
 FOLLOWED    | integer | switch (AA) { case v: return 'same'; default: return 'other'; }
 FOLLOWED    | decimal | switch (AA) { case v: return 'same'; default: return 'other'; }
 FOLLOWED    | text    | switch (AA) { case v: return 'same'; default: return 'other'; }
@@ -23,7 +23,7 @@ FOLLOWED    | integer | if (TEST(v)) return 'yes'; return 'no';
 FOLLOWED    | decimal | if (TEST(v)) return 'yes'; return 'no';
 FOLLOWED    | text    | if (TEST(v)) return 'yes'; return 'no';
 FOLLOWED    | truth   | if (TEST(v)) return 'yes'; return 'no';
-REFUSED     | date    | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | date    | if (TEST(v)) return 'yes'; return 'no';
 FOLLOWED    | integer | if ([v]) return 'yes'; return 'no';
 FOLLOWED    | decimal | if ([v]) return 'yes'; return 'no';
 FOLLOWED    | text    | if ([v]) return 'yes'; return 'no';
@@ -38,7 +38,7 @@ FOLLOWED    | integer | while (TEST(v)) { return 'entered'; } return 'skipped';
 FOLLOWED    | decimal | while (TEST(v)) { return 'entered'; } return 'skipped';
 FOLLOWED    | text    | while (TEST(v)) { return 'entered'; } return 'skipped';
 FOLLOWED    | truth   | while (TEST(v)) { return 'entered'; } return 'skipped';
-REFUSED     | date    | while (TEST(v)) { return 'entered'; } return 'skipped';
+FOLLOWED    | date    | while (TEST(v)) { return 'entered'; } return 'skipped';
 FOLLOWED    | integer | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
 FOLLOWED    | decimal | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
 FOLLOWED    | text    | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
@@ -59,21 +59,21 @@ REFUSED     | decimal | let n = 0; for (const x of v) n += 1; return n;
 REFUSED     | text    | let n = 0; for (const x of v) n += 1; return n;
 REFUSED     | truth   | let n = 0; for (const x of v) n += 1; return n;
 REFUSED     | date    | let n = 0; for (const x of v) n += 1; return n;
-REFUSED     | integer | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
-REFUSED     | decimal | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
-REFUSED     | text    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
-REFUSED     | truth   | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
-REFUSED     | date    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | integer | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | decimal | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | text    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | truth   | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | date    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
 REFUSED     | integer | const out: any[] = []; for (const key in v) out.push(key); return out;
 REFUSED     | decimal | const out: any[] = []; for (const key in v) out.push(key); return out;
 REFUSED     | text    | const out: any[] = []; for (const key in v) out.push(key); return out;
 REFUSED     | truth   | const out: any[] = []; for (const key in v) out.push(key); return out;
 REFUSED     | date    | const out: any[] = []; for (const key in v) out.push(key); return out;
-REFUSED     | integer | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
-REFUSED     | decimal | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
-REFUSED     | text    | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
-REFUSED     | truth   | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
-REFUSED     | date    | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | integer | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | decimal | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | text    | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | truth   | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | date    | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
 REFUSED     | integer | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
 REFUSED     | decimal | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
 REFUSED     | text    | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;

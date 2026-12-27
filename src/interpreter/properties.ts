@@ -1,9 +1,12 @@
 import { types } from 'node:util';
-import { isList, outsideOf } from '../check/contents.ts';
+import { errorClasses, isList, outsideOf } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
 import { ownObjects } from '../check/own-objects.ts';
 import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
 import { Thrown } from './completion.ts';
+import { isIterator, LONGEST_LIST } from './looks.ts';
+import { nativeTable } from './native-table.ts';
+import type { NativeFunction } from './native-table.ts';
 import type { Line } from './tree.ts';
 import { isPrimitive, kindOf, use } from './values.ts';
 
@@ -12,8 +15,7 @@ import { isPrimitive, kindOf, use } from './values.ts';
 /** The names that lead from an object to its class, and from there to what every object shares. */
 const CLASS_NAMES: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
-/** The interpreter copies no list that is longer. A loop that doubles a list would soon fill the host. */
-const LONGEST_LIST = 10_000;
+const errorPrototypes: ReadonlySet<unknown> = new Set(errorClasses.map((each) => each.prototype));
 
 type PlainObject = Record<string, unknown>;
 
@@ -25,17 +27,31 @@ type Receiver =
   | { readonly kind: 'record'; readonly record: object }
   | { readonly kind: 'primitive'; readonly value: number | string | boolean }
   | { readonly kind: 'missing'; readonly value: null | undefined }
+  | { readonly kind: 'collection'; readonly collection: Set<unknown> | Map<unknown, unknown> }
+  /** An error that the app made. The words of any other error are those of JavaScript, and they can name code of the interpreter. */
+  | { readonly kind: 'error'; readonly error: Error }
+  /** An object of JavaScript with functions that an app can call, such as `Math`. */
+  | { readonly kind: 'native'; readonly holder: object; readonly name: string; readonly functions: ReadonlyMap<string, unknown> }
   /** An unknown value, a function, or an object that is no plain one. */
   | { readonly kind: 'closed' };
 
 function receiverOf(value: unknown): Receiver {
   if (value === null || value === undefined) return { kind: 'missing', value };
   if (isPrimitive(value)) return { kind: 'primitive', value };
+  const native = nativeTable.holder(value);
+  if (native) return { kind: 'native', holder: Object(value), name: native.name, functions: native.functions };
   if (typeof value !== 'object' || asSymbolic(value) || types.isProxy(value)) return { kind: 'closed' };
   if (isSymbolicRecord(value)) return { kind: 'record', record: value };
   if (outsideOf(value) !== 'plain') return { kind: 'closed' };
   if (isList(value)) return { kind: 'list', list: value as unknown[] };
+  if (isCollection(value)) return { kind: 'collection', collection: value };
+  if (types.isNativeError(value) && errorPrototypes.has(Reflect.getPrototypeOf(value)) && ownObjects.has(value)) return { kind: 'error', error: value };
   return isPlainObject(value) ? { kind: 'object', object: value } : { kind: 'closed' };
+}
+
+function isCollection(value: object): value is Set<unknown> | Map<unknown, unknown> {
+  const prototype = Reflect.getPrototypeOf(value);
+  return (types.isSet(value) && prototype === Set.prototype) || (types.isMap(value) && prototype === Map.prototype);
 }
 
 function isPlainObject(value: object): value is PlainObject {
@@ -47,6 +63,9 @@ function describe(value: unknown): string {
   const receiver = receiverOf(value);
   if (receiver.kind === 'record') return 'a row or a body';
   if (receiver.kind === 'list') return 'a list';
+  if (receiver.kind === 'collection') return types.isSet(receiver.collection) ? 'a set' : 'a map';
+  if (receiver.kind === 'error') return 'an error';
+  if (receiver.kind === 'native') return receiver.name;
   return receiver.kind === 'closed' && typeof value === 'object' && !asSymbolic(value) ? 'an object of a class' : kindOf(value);
 }
 
@@ -98,7 +117,40 @@ function readingOf(object: unknown, key: unknown): Reading {
       return ownOrAbsent(receiver.list, name) ?? noModel;
     case 'primitive':
       return ownOrAbsent(Object(receiver.value), name) ?? noModel;
+    case 'collection':
+      if (name === 'size') return { kind: 'value', value: receiver.collection.size };
+      return ownOrAbsent(receiver.collection, name) ?? noModel;
+    case 'error':
+      return errorReading(receiver.error, name) ?? noModel;
+    case 'native':
+      return nativeReading(receiver.holder, receiver.functions, name) ?? noModel;
   }
+}
+
+/** The stack of an error tells of the interpreter, and not of the app. An error that was made without a message has the empty one of its class. */
+function errorReading(error: Error, name: string): Reading | undefined {
+  if (name === 'stack') return undefined;
+  if (name === 'name' || name === 'message') return ownReading(error, name) ?? { kind: 'value', value: error[name] };
+  return ownOrAbsent(error, name);
+}
+
+/** A function of the table, or a number that no code can change, such as `Math.PI`. */
+function nativeReading(holder: object, functions: ReadonlyMap<string, unknown>, name: string): Reading | undefined {
+  const called = functions.get(name);
+  if (called) return { kind: 'value', value: called };
+  const property = Reflect.getOwnPropertyDescriptor(holder, name);
+  return property?.writable === false && property.configurable === false && typeof property.value === 'number' ? { kind: 'value', value: property.value } : undefined;
+}
+
+/** The method that JavaScript finds in the class of a value, when it is in the table of the interpreter. A property of the value itself comes first. */
+export function inheritedMethod(value: unknown, key: unknown): NativeFunction | undefined {
+  if (value === null || value === undefined || asSymbolic(value) || types.isProxy(value) || typeof key !== 'string') return undefined;
+  const holder: object = Object(value);
+  if (isSymbolicRecord(holder) || typeof value === 'function' || Object.hasOwn(holder, key)) return undefined;
+  for (let above = Reflect.getPrototypeOf(holder); above; above = Reflect.getPrototypeOf(above)) {
+    if (Object.hasOwn(above, key)) return nativeTable.method(above, key);
+  }
+  return undefined;
 }
 
 /** A property that the object itself has, or `undefined` for a name that is nowhere. Gives nothing for what the object gets from its class: a function of JavaScript. */
@@ -132,7 +184,7 @@ function refuseNames(line: Line): never {
 }
 
 /** Only the run that made an object may change it. A real request finds in an older one what the requests before it left. */
-function assertOwn(object: object, line: Line): void {
+export function assertOwn(object: object, line: Line): void {
   if (!ownObjects.has(object)) refuse(`the interpreter does not change an object that the handler did not make${line.describe()}`);
 }
 
@@ -157,6 +209,9 @@ export function writeProperty(object: unknown, key: unknown, value: unknown, lin
       return writeToList(receiver.list, name, value, line);
     case 'record':
     case 'primitive':
+    case 'collection':
+    case 'error':
+    case 'native':
     case 'closed':
       return refuse(`the interpreter does not write the property "${name}" of ${describe(object)}${line.describe()}`);
   }
@@ -225,6 +280,9 @@ export function namesOf(object: unknown, line: Line): Iterable<string> {
     case 'record':
       return refuseNames(line);
     case 'primitive':
+    case 'collection':
+    case 'error':
+    case 'native':
     case 'closed':
       return refuse(`the interpreter does not ask which names ${describe(object)} has${line.describe()}`);
   }
@@ -234,12 +292,14 @@ function* namesLeft(object: object): Generator<string> {
   for (const name of Object.keys(object)) if (Object.hasOwn(object, name)) yield name;
 }
 
-/** The elements of a list, or the characters of a text, one after the other. A list that changes on the way shows its new elements, as in JavaScript. */
+/** The elements of a list, a set, a map or an iterator, or the characters of a text, one after the other. A list that changes on the way shows its new elements, as in JavaScript. */
 export function elementsOf(value: unknown, line: Line): Iterator<unknown, undefined> & Iterable<unknown> {
   use(value);
   const receiver = receiverOf(value);
   if (receiver.kind === 'list') return elementsOfList(receiver.list);
-  if (receiver.kind === 'primitive' && typeof receiver.value === 'string') return charactersOf(receiver.value);
+  if (receiver.kind === 'primitive' && typeof receiver.value === 'string') return stepsOf(receiver.value);
+  if (receiver.kind === 'collection') return stepsOf(receiver.collection);
+  if (isIterator(value)) return stepsOf(value);
   return refuse(`the interpreter does not go through the elements of ${describe(value)}${line.describe()}`);
 }
 
@@ -248,8 +308,9 @@ function* elementsOfList(list: readonly unknown[]): Generator<unknown, undefined
   return undefined;
 }
 
-function* charactersOf(text: string): Generator<unknown, undefined> {
-  yield* text;
+/** What JavaScript itself gives step by step. */
+function* stepsOf(steps: Iterable<unknown>): Generator<unknown, undefined> {
+  yield* steps;
   return undefined;
 }
 

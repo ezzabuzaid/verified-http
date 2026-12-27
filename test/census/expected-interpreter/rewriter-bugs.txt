@@ -9,4 +9,4 @@ FOLLOWED    | integer | const f = ($: any) => $ === AA; return f(AA);
 FOLLOWED    | decimal | const f = ($: any) => $ === AA; return f(AA);
 FOLLOWED    | text    | const f = ($: any) => $ === AA; return f(AA);
 FOLLOWED    | truth   | const f = ($: any) => $ === AA; return f(AA);
-REFUSED     | date    | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | date    | const f = ($: any) => $ === AA; return f(AA);

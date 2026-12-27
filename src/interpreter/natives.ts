@@ -1,0 +1,277 @@
+import { appErrors } from '../check/app-errors.ts';
+import { holdsRows, isList, isPlainDate } from '../check/contents.ts';
+import { refuse } from '../check/execution.ts';
+import { ownObjects } from '../check/own-objects.ts';
+import { Refusal } from '../check/refusal.ts';
+import { asSymbolic } from '../symbolic/symbolic.ts';
+import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
+import { SymbolicDate } from '../symbolic/symbolic-date.ts';
+import { SymbolicFloat } from '../symbolic/symbolic-float.ts';
+import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
+import { SymbolicString } from '../symbolic/symbolic-string.ts';
+import { Thrown } from './completion.ts';
+import { isAppFunction, isFullStack } from './functions.ts';
+import type { AppFunction } from './functions.ts';
+import { list, LONGEST_LIST, MOST_PARTS, plainCall } from './looks.ts';
+import type { Obstacle } from './looks.ts';
+import { nativeTable } from './native-table.ts';
+import type { CallbackFunction, ModelledFunction, NativeFunction, Reading, RunFunction } from './native-table.ts';
+import { binary, joined, sameValue, unary, unaryModel } from './operators.ts';
+import { outsideValues } from './outside-values.ts';
+import { assertOwn, elementsOf, inheritedMethod } from './properties.ts';
+import type { Line } from './tree.ts';
+import { conditionOf, isPrimitive, kindOf, truth, use } from './values.ts';
+import type { Condition } from './values.ts';
+
+// The one place that calls a function of JavaScript itself for an app.
+
+const OBSTACLES: Readonly<Record<Obstacle, string>> = {
+  'unknown value': 'with a value of the request or of a row',
+  function: 'with a function',
+  unreadable: 'with an object that it cannot look into',
+  'too large': 'with so many parts',
+};
+
+/** A value that is known to be there, `undefined` too. */
+interface Given {
+  readonly value: unknown;
+}
+
+/** What a function gives for a value that is not known. Gives nothing when no class of the checker has the exact meaning. */
+type Model = (receiver: unknown, values: readonly unknown[], line: Line) => Given | undefined;
+
+/** `list.includes(value)` and `set.has(value)`: whether the value is one of the elements. */
+const isElement: Model = (receiver, [value, ...rest], line) => {
+  // The second argument of `includes` is the place where the search starts.
+  if (rest.length > 0) return undefined;
+  use(value);
+  let found: Condition = false;
+  for (const element of elementsOf(receiver, line)) {
+    use(element);
+    const same = sameValue(element, value);
+    if (same === undefined) return undefined;
+    const either: Condition | undefined = eitherOf(found, same);
+    if (either === undefined) return undefined;
+    found = either;
+  }
+  return { value: found };
+};
+
+function eitherOf(left: Condition, right: Condition): Condition | undefined {
+  return left instanceof SymbolicBoolean ? joined('||', left, right) : left || right;
+}
+
+/** The functions of the table that have a meaning for a value that is not known. */
+const MODELS: ReadonlyMap<string, Model> = new Map<string, Model>([
+  ['Boolean', (_receiver, [value]) => {
+    use(value);
+    const condition = conditionOf(value);
+    return condition === undefined ? undefined : { value: condition };
+  }],
+  ['Number', (_receiver, [value]) => {
+    use(value);
+    const model = asSymbolic(value) && unaryModel('+', value);
+    return model && { value: model.compute() };
+  }],
+  ['String', (_receiver, [value]) => {
+    use(value);
+    return value instanceof SymbolicString ? { value } : undefined;
+  }],
+  // An unknown decimal number can be -0, whose absolute value is 0, and no comparison sees the difference.
+  ['Math.abs', (_receiver, [value], line) => {
+    if (!(value instanceof SymbolicInteger)) return undefined;
+    return { value: truth(binary('<', value, 0, line), line) ? unary('-', value, line) : value };
+  }],
+  ['Array.prototype.includes', isElement],
+  ['Set.prototype.has', isElement],
+]);
+
+/** The methods of an unknown value that a class of the checker has a meaning for. */
+function unknownMethod(value: unknown, name: unknown): (() => unknown) | undefined {
+  if (value instanceof SymbolicDate) return name === 'getTime' || name === 'valueOf' ? () => value.getTime() : undefined;
+  const isItself = name === 'valueOf' || (name === 'toString' && value instanceof SymbolicString);
+  return isItself && asSymbolic(value) ? () => value : undefined;
+}
+
+/** A method as a call finds it: behind its object. */
+export type Method = (values: readonly unknown[], line: Line) => unknown;
+
+/** The method of JavaScript that `object[name](…)` calls, when the interpreter has a meaning for it. */
+export function methodOf(object: unknown, name: unknown): Method | undefined {
+  const own = unknownMethod(object, name);
+  if (own) {
+    return () => {
+      use(object);
+      return own();
+    };
+  }
+  const method = inheritedMethod(object, name);
+  return method && ((values, line) => callNative(method, object, values, line));
+}
+
+/** The value of a name that the app did not declare, such as `Math`. */
+export function globalOf(name: string): Given | undefined {
+  return nativeTable.global(name);
+}
+
+/**
+ * Calls a function that the app has as a value, such as `Math.max`. Gives nothing for a function that is not in the table.
+ * @param receiver what stands in front of the function in the call
+ */
+export function callValue(called: unknown, receiver: unknown, values: readonly unknown[], line: Line): Given | undefined {
+  const native = nativeTable.called(called);
+  return native && { value: callNative(native, receiver, values, line) };
+}
+
+/** `new called(…)`. Gives nothing for a class that is not in the table. */
+export function construct(called: unknown, values: readonly unknown[], line: Line): Given | undefined {
+  const native = nativeTable.constructed(called);
+  return native && { value: callNative(native, undefined, values, line, true) };
+}
+
+function callNative(native: NativeFunction, receiver: unknown, values: readonly unknown[], line: Line, isNew = false): unknown {
+  switch (native.kind) {
+    case 'modelled':
+      return callModelled(native, receiver, values, line);
+    case 'calls back':
+      return callWithCallback(native, receiver, values, line);
+    case 'computes':
+    case 'moves': {
+      const obstacle = native.look(receiver, values);
+      if (!obstacle) return run(native, receiver, values, line, isNew);
+      const model = obstacle === 'unknown value' ? MODELS.get(native.name)?.(receiver, values, line) : undefined;
+      return model ? model.value : refuseCall(native, obstacle, line);
+    }
+  }
+}
+
+function refuseCall({ name }: NativeFunction, obstacle: Obstacle, line: Line): never {
+  return refuse(`the interpreter does not call ${name} ${OBSTACLES[obstacle]}${line.describe()}`);
+}
+
+/** An error that code of the app, or the interpreter itself, raised inside a callback. It goes through JavaScript as it is, so nobody takes it for an error of the function that called back. */
+class FromCallback {
+  readonly error: unknown;
+
+  constructor(error: unknown) {
+    this.error = error;
+  }
+}
+
+/** JavaScript runs the function. An error that it throws is an error of the app. */
+function run(native: RunFunction | CallbackFunction, receiver: unknown, values: readonly unknown[], line: Line, isNew = false): unknown {
+  const target = native.changes === 'its first argument' ? values[0] : receiver;
+  if (native.changes) assertOwn(Object(target), line);
+  const result = raising(() => (isNew ? Reflect.construct(native.called, values) : Reflect.apply(native.called, receiver, values)));
+  assertFits(result, native, line);
+  if (native.changes) assertFits(target, native, line);
+  if (native.makes) {
+    ownObjects.add(result);
+    // A `throw` of an error that the app made is the intent of the app.
+    appErrors.made(result);
+  }
+  return result;
+}
+
+function raising(work: () => unknown): unknown {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof FromCallback) throw error.error;
+    if (error instanceof Refusal || error instanceof Thrown || isFullStack(error)) throw error;
+    throw new Thrown(error);
+  }
+}
+
+function assertFits(value: unknown, { name }: NativeFunction, line: Line): void {
+  const isTooLarge = typeof value === 'string' ? value.length > MOST_PARTS : isList(value) && value.length > LONGEST_LIST;
+  if (isTooLarge) refuse(`the result of ${name} is too large for the interpreter${line.describe()}`);
+}
+
+function callModelled({ model, name }: ModelledFunction, receiver: unknown, values: readonly unknown[], line: Line): unknown {
+  switch (model) {
+    case 'the time':
+      return outsideValues.now(line);
+    case 'a date':
+      return makeDate(values, line);
+    case 'a random number':
+      return outsideValues.random(line);
+    case 'a random id':
+      // Node.js throws for a function that lost its object.
+      if (receiver !== crypto) return refuse(`the interpreter does not call ${name} without its object${line.describe()}`);
+      if (values.length > 0) return refuse(`the interpreter does not read the options of ${name}${line.describe()}`);
+      return outsideValues.id(line);
+    case 'the log':
+      // The values were evaluated, and nobody looks at them.
+      return undefined;
+  }
+}
+
+/** A day alone is in UTC, and so is a text with its zone. JavaScript reads every other text in the time zone of the machine, or in a way of its own. */
+const TEXT_WITH_ZONE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d))?$/;
+
+/** `new Date(…)`. */
+function makeDate(values: readonly unknown[], line: Line): unknown {
+  const [value, ...rest] = values;
+  if (values.length === 0) return outsideValues.today(line);
+  if (rest.length > 0) return refuse(`the interpreter does not make a date of a year and a month, which are in the time zone of the machine${line.describe()}`);
+  use(value);
+  // Nothing can change an unknown date or ask whether two are the same object, so the date stands for its copy too.
+  if (value instanceof SymbolicDate) return value;
+  if (value instanceof SymbolicInteger) return outsideValues.dateOf(value, line);
+  if (typeof value === 'string' && !TEXT_WITH_ZONE.test(value)) return refuse(`the interpreter does not make a date of a text without a time zone${line.describe()}`);
+  if (!isPrimitive(value) && !isPlainDate(value)) return refuse(`the interpreter does not make a date of ${kindOf(value)}${line.describe()}`);
+  const date: unknown = Reflect.construct(Date, [value]);
+  ownObjects.add(date);
+  return date;
+}
+
+/** What the callback of a list function may give, as the function reads it. */
+function readResult(result: unknown, reads: Reading, name: string, line: Line): unknown {
+  switch (reads) {
+    case 'a condition':
+      return truth(result, line);
+    case 'an order':
+      return orderOf(result, name, line);
+    case 'a list':
+      // The rows of `where()` are a list in a real request, and an object of the checker here.
+      return holdsRows(result) ? refuse(`${name} takes the rows of a table apart, and their number is not known${line.describe()}`) : result;
+    case 'nothing':
+      return result;
+  }
+}
+
+/** What a comparer gave. Of an unknown number only the sign is decided, because a sort reads nothing else. */
+function orderOf(result: unknown, name: string, line: Line): unknown {
+  if (typeof result === 'number') return result;
+  // JavaScript makes a number of anything else, with code of the app when an object has a `valueOf`.
+  if (!(result instanceof SymbolicInteger || result instanceof SymbolicFloat)) return refuse(`the comparer of ${name} must give a number, and it gives ${kindOf(result)}${line.describe()}`);
+  if (truth(binary('<', result, 0, line), line)) return -1;
+  return truth(binary('>', result, 0, line), line) ? 1 : 0;
+}
+
+/**
+ * JavaScript itself goes through the list, so the order, the holes and a list that changes on the way are as the specification says.
+ * It never gets the function of the app: it gets a wrapper, which reads each result as the interpreter reads it.
+ */
+function callWithCallback(native: CallbackFunction, receiver: unknown, values: readonly unknown[], line: Line): unknown {
+  const { name, reads } = native;
+  const [callback, ...rest] = values;
+  // Without a comparer a sort makes a text of each element and compares those.
+  const obstacle = reads === 'an order' && callback === undefined ? plainCall(receiver, []) : list(receiver, []);
+  if (obstacle) return refuseCall(native, obstacle, line);
+  if (isAppFunction(callback)) return run(native, receiver, [wrapped(callback, native, line), ...rest], line);
+  if (typeof callback === 'function' || asSymbolic(callback)) return refuse(`the interpreter does not call ${name} with a callback that is no function of the app${line.describe()}`);
+  // JavaScript throws its error for a value that is no function.
+  return run(native, receiver, values, line);
+}
+
+function wrapped(callback: AppFunction, { reads, name }: CallbackFunction, line: Line): AppFunction {
+  return (...values) => {
+    try {
+      return readResult(callback(...values), reads, name, line);
+    } catch (error) {
+      throw new FromCallback(error);
+    }
+  };
+}

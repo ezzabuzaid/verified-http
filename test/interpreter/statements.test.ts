@@ -245,7 +245,7 @@ void test.each(
     }),
 );
 
-void test.each(['Date', 'arguments', 'handler', 'toString'], (name) =>
+void test.each(['fetch', 'globalThis', 'arguments', 'handler', 'toString'], (name) =>
   test(`interpreter: the name ${name}, which no variable has, is refused with its line`, () => {
     assert.throws(() => run(`return ${name};`), new Refusal(`the interpreter does not know the name "${name}" (orders.ts:2)`));
   }),

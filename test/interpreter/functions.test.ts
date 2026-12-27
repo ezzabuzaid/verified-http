@@ -71,9 +71,9 @@ void test.each(
     { body: 'const o = {}; o.missing();', why: 'the interpreter does not call "o.missing", which is no function of the app' },
     { body: 'const o = { f: () => ({}) }; o.f().g();', why: 'the interpreter does not call "o.f(…).g", which is no function of the app' },
     { body: '(1 + 1)();', why: 'the interpreter does not call "(…)", which is no function of the app' },
-    { body: 'Boolean(v);', why: 'the interpreter does not know the name "Boolean"' },
-    { body: "'a'.trim();", why: 'the interpreter has no model for the property "trim" of a text' },
-    { body: '[1].map((x) => x);', why: 'the interpreter has no model for the property "map" of a list' },
+    { body: 'structuredClone(v);', why: 'the interpreter does not know the name "structuredClone"' },
+    { body: "'a'.normalize();", why: 'the interpreter has no model for the property "normalize" of a text' },
+    { body: '[1].toLocaleString();', why: 'the interpreter has no model for the property "toLocaleString" of a list' },
     { body: 'const f = () => arguments;\nf();', why: 'the interpreter does not know the name "arguments"' },
   ] satisfies readonly RefusedCase[],
   ({ body, why }: RefusedCase) =>
@@ -89,7 +89,7 @@ void test.each(
 void test('functions: a function that JavaScript or the checker made is no function of the app', async () => {
   const smt = await startSmt();
 
-  const [path] = pathsOf(smt, 'return v(1);', Boolean);
+  const [path] = pathsOf(smt, 'return v(1);', structuredClone);
 
   assert.equal(path?.ending, 'refuses: the interpreter does not call "v", which is no function of the app (orders.ts:2)');
 });
