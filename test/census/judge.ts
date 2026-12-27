@@ -1,10 +1,11 @@
-import { Decisions, Execution, executions, Unsupported } from '../../src/check/execution.ts';
+import { Decisions, Execution, executions } from '../../src/check/execution.ts';
 import type { Obligation } from '../../src/check/execution.ts';
+import { Refusal } from '../../src/check/refusal.ts';
 import type { Deadline } from '../../src/host/deadline.ts';
 import { Satisfiable, Undecided } from '../../src/smt/smt.ts';
 import type { BoolTerm, Smt } from '../../src/smt/smt.ts';
 import { asSymbolic } from '../../src/symbolic/symbolic.ts';
-import { show } from './ending.ts';
+import { show, Threw } from './ending.ts';
 import type { Ending } from './ending.ts';
 import type { Kind } from './kinds.ts';
 import { isExactly, Likeness } from './likeness.ts';
@@ -113,7 +114,7 @@ export class Judge {
       rewritten = await this.#loader.rewritten(snippet, kind);
     } catch (error) {
       // The checker can refuse code outside the handler too, while the module loads.
-      return error instanceof Unsupported ? new Refused(error.message) : new NotLoaded(error);
+      return error instanceof Refusal ? new Refused(error.message) : new NotLoaded(error);
     }
     const paths = await this.#paths(rewritten, kind);
     if (paths instanceof Refused) return paths;
@@ -141,6 +142,8 @@ export class Judge {
       const execution: Execution = new Execution(this.#smt, decisions, this.#smt.int('now'));
       // The clock is only a guard against a hang. When it ends a path, the judge fails, because that says nothing about the snippet.
       const ending = await executions.run(execution, () => this.#deadline.race(runAsRoute(handler, kind.symbolic(this.#smt, 'v'), kind.symbolic(this.#smt, 'w'))));
+      // An error that nobody meant makes a route UNKNOWN, so it refuses the snippet here too.
+      if (ending instanceof Threw) execution.failed(ending.value);
       paths.push({ conditions: execution.path, obligations: execution.obligations, ending });
       if (paths.length === 256) execution.abandon('the handler has more than 256 paths');
       if (execution.reasonGivenUp !== undefined) return new Refused(execution.reasonGivenUp);

@@ -5,6 +5,7 @@ import type { Side, Symbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
+import { appErrors } from './app-errors.ts';
 import { executions, OpenRun, refuse } from './execution.ts';
 import type { Executions } from './execution.ts';
 import { replayBudget, replayClock } from './manual-clock.ts';
@@ -201,6 +202,32 @@ export class Operators {
     this.#executions.current()?.enter();
   }
 
+  /** `new X(…)` or `Error(…)`: gives the value, and remembers an error as one that the app made. */
+  made(value: unknown): unknown {
+    appErrors.made(value);
+    return value;
+  }
+
+  /** The value of a `throw`. */
+  thrown(value: unknown): unknown {
+    appErrors.threw(value);
+    return value;
+  }
+
+  /** The start of each `catch` and `finally` of the app: gives the error to the checker before the app can drop it. */
+  caught(error: unknown): void {
+    this.#executions.caught(error);
+  }
+
+  /** The function that an app gives to `onError`. An error that reaches it ended a handler, whatever the function answers. */
+  errorHandler(handler: unknown): unknown {
+    if (typeof handler !== 'function') return handler;
+    return (error: unknown, ...rest: unknown[]) => {
+      this.#executions.current()?.failed(error);
+      return handler(error, ...rest);
+    };
+  }
+
   /** `Date.now()`: any moment in a check run, the replay clock in a replay. */
   now(): unknown {
     const execution = this.#executions.current();
@@ -247,8 +274,7 @@ export class Operators {
   }
 
   #usable(value: unknown): void {
-    // Only a run can be over. Comparing a value means the same in an invariant and in a worker, so nothing is refused there.
-    if (asSymbolic(value)) this.#executions.current()?.open('a value of the request or of a row');
+    if (asSymbolic(value)) this.#executions.useValue();
     assertUsable(value);
     if ((typeof value === 'object' || typeof value === 'function') && value !== null && this.#outside.has(value)) refuse('the handler uses a value from outside the store');
   }

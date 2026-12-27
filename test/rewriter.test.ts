@@ -46,6 +46,15 @@ void test.each(
     { code: 'an import Date', setup: "import { Date } from './more.ts';", files: { 'more.ts': 'export const Date = { now: () => 5 };' }, body: 'return Date.now();' },
     { code: 'a variable fetch and a variable Math', body: "const fetch = () => 'mine'; const Math = { random: () => 4 }; return [fetch(), Math.random()];" },
 
+    // Errors that the app catches
+    { code: 'a catch that takes the error apart', body: "try { throw Object.assign(new Error('off'), { code: 5 }); } catch ({ message, code = 1, more = message + '!' }: any) { const all = [message, code, more]; message = 'mine'; return [all, message]; }" },
+    { code: 'a catch without a name, inside another', body: "const error = 'mine', error_1 = 'mine too'; try { throw new Error('off'); } catch { try { throw error; } catch { return [error, error_1]; } }" },
+    { code: 'a catch that declares its name again', body: "try { throw 'off'; } catch (e) { var e: any = [e, 'again']; } return e;" },
+    { code: 'an await in a catch and in a finally', body: "const log: any[] = []; const f = async (x: any) => { await null; log.push(x); }; try { await f('try'); throw 'off'; } catch (e) { await f(e); } finally { await f('finally'); } return log;" },
+    { code: 'a finally that returns, breaks and throws', body: "const f = () => { try { throw 'lost'; } finally { return 'returned'; } }; const g = () => { for (const x of [1, 2]) { try { throw x; } finally { break; } } return 'left'; }; const h = () => { try { throw 'lost'; } finally { throw 'other'; } }; try { h(); } catch (e) { return [f(), g(), e]; }" },
+    { code: 'a finally after a catch that fails', body: "const log: any[] = []; const f = () => { try { throw 'first'; } catch (e) { log.push(e); throw 'second'; } finally { log.push('finally'); } }; try { f(); } catch (e) { return [e, log]; }" },
+    { code: 'a finally without an error', body: "const log: any[] = []; const f = () => { try { return log.push('try'); } finally { log.push('finally'); } }; return [f(), log];" },
+
     // The minus sign
     { code: 'minus zero', body: 'const zero = 0; return [-zero, 1 / -zero, -(-zero)];' },
     { code: 'minus a BigInt', body: 'const five = 5n; return [-five, -5n];' },

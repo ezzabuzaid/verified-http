@@ -10,8 +10,9 @@ import { checkSessionOf } from './check-session.ts';
 export function defineApp<T extends Tables>(_schema: DatabaseSchema<T>): Hono<{ Bindings: TablesOf<T> }> {
   const app = new Hono<{ Bindings: TablesOf<T> }>();
   app.onError((error, c) => {
-    if (error instanceof HTTPException) return error.getResponse();
+    // First the record: Hono itself throws an HTTPException too, and then the app did not mean it.
     checkSessionOf(c.env)?.failed(error);
+    if (error instanceof HTTPException) return error.getResponse();
     return c.json({ error: 'the request failed and its writes were undone' }, 500);
   });
   return app;

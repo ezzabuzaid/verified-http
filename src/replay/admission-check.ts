@@ -1,3 +1,4 @@
+import { isLost } from '../check/ending.ts';
 import type { SymbolicRun, SymbolicRunner } from '../check/symbolic-runner.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
 import { Satisfiable, Undecided } from '../smt/smt.ts';
@@ -49,9 +50,10 @@ export class AdmissionCheck {
   async #admission(transition: Transition): Promise<'allowed' | 'refused' | 'undecided'> {
     let admission: 'refused' | 'undecided' = 'refused';
     for await (const run of this.#runner.paths(transition.action.route)) {
-      if (run.reasonGivenUp) return 'allowed';
-      if (run.status !== transition.status) continue;
-      const after = run.committed ? run.database.after() : run.database.before();
+      const { ending } = run;
+      if (isLost(ending)) return 'allowed';
+      if (ending.status !== transition.status) continue;
+      const after = run.after(ending);
       const statements = [
         ...run.given(),
         ...run.execution.path,

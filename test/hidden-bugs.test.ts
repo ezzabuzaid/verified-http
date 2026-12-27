@@ -27,12 +27,29 @@ void test('hidden bugs: the bug with nothing before it is found', async () => {
   assert.deepEqual(labels, ['VIOLATED']);
 });
 
-// Each route has the same bug, so PROVED is wrong. Today the checker says PROVED for all fourteen.
+// Each route below has the same bug, so PROVED is wrong.
 // UNKNOWN is right only when its reason names the construct: a step limit or a refusal of something else says nothing about it.
 void test.each(
   [
     { construct: 'a method of a text', path: '/behind-text-method', named: /toUpperCase/ },
     { construct: 'a method of a number', path: '/behind-number-method', named: /toFixed/ },
+  ],
+  ({ construct, path, named }) =>
+    test(`hidden bugs: the bug behind ${construct} is found, or the refusal names it`, async () => {
+      const check = new AppCheck(file, 2);
+
+      const result = await check.check();
+
+      assert.ok(!(result instanceof InterruptedCheck));
+      const verdicts = result.routes.find((route) => route.path === path)?.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label));
+      assert.equal(verdicts?.length, 1);
+      assert.match(verdicts[0] ?? '', new RegExp(`^VIOLATED$|^UNKNOWN: .*(${named.source})`, named.flags));
+    }),
+);
+
+// The checker does not pass these yet: it says PROVED, or its reason does not name the construct.
+void test.each(
+  [
     { construct: 'the spread of a text', path: '/behind-spread-text', named: /spread|\.\.\./i },
     { construct: 'structuredClone', path: '/behind-structured-clone', named: /structuredClone/ },
     // The checker says "a filter must be …" about a filter of the store, and "some row" about a table.

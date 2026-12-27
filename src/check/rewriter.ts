@@ -15,6 +15,8 @@ const COMPOUND = new Map<ts.SyntaxKind, string>([[K.PlusEqualsToken, '+'], [K.Mi
 const OUTSIDE = new Set(['fetch', 'process', 'globalThis', 'require', 'eval', 'Function', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'crypto', 'navigator', 'WebSocket', 'XMLHttpRequest']);
 /** Globals that only compute. The body of a loop over rows may call them. */
 const PURE = new Set(['Date', 'Math', 'Number', 'String', 'Boolean']);
+/** The error classes of JavaScript that make an error without `new` too. */
+const ERRORS = new Set(['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError', 'AggregateError']);
 /** Modules that an app may import. Any other import becomes a stand-in that ends the run when it is used. */
 const ALLOWED_IMPORT = /^(\.|hono$|hono\/|zod$|zod\/)/;
 
@@ -195,7 +197,56 @@ class FileRewrite {
     if (ts.isCallExpression(original) && this.#isMemberOfGlobal(original.expression, 'Date', 'now')) return this.#call('now', []);
     if (ts.isNewExpression(original) && this.#isGlobal(original.expression, 'Date') && ts.isNewExpression(node)) return this.#call('date', [...(node.arguments ?? [])]);
     if (this.#isMemberOfGlobal(original, 'Math', 'random')) return this.#call('outside', [f.createStringLiteral('Math.random')]);
+    if (ts.isThrowStatement(node)) return f.updateThrowStatement(node, this.#call('thrown', [node.expression]));
+    if (ts.isNewExpression(node) || (ts.isCallExpression(node) && ts.isCallExpression(original) && this.#isErrorClass(original.expression))) return this.#call('made', [node]);
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'onError') {
+      const [handler, ...rest] = node.arguments;
+      if (handler) return f.updateCallExpression(node, node.expression, node.typeArguments, [this.#call('errorHandler', [handler]), ...rest]);
+    }
+    if (ts.isCatchClause(node)) return this.#judgingCatch(node);
+    if (ts.isTryStatement(node) && node.finallyBlock) return this.#judgingFinally(node, node.finallyBlock);
     return node;
+  }
+
+  /**
+   * `catch (error) { … }` becomes `catch (error) { $.caught(error); … }`, and a `catch` without a name for the error gets one.
+   * `catch ({ message }) { … }` takes the error apart after the call, outside the block of the app, so each name keeps its place.
+   */
+  #judgingCatch(clause: ts.CatchClause): ts.CatchClause {
+    const f = this.#factory;
+    const { variableDeclaration: declaration, block } = clause;
+    if (declaration && ts.isIdentifier(declaration.name)) return f.updateCatchClause(clause, declaration, f.updateBlock(block, [this.#judged(declaration.name), ...block.statements]));
+    const error = this.#errorName();
+    const judged = this.#judged(error);
+    if (!declaration) return f.updateCatchClause(clause, f.createVariableDeclaration(error), f.updateBlock(block, [judged, ...block.statements]));
+    const parts = f.createVariableStatement(undefined, f.createVariableDeclarationList([f.createVariableDeclaration(declaration.name, undefined, declaration.type, error)], ts.NodeFlags.Let));
+    return f.updateCatchClause(clause, f.createVariableDeclaration(error), f.updateBlock(block, [judged, parts, block]));
+  }
+
+  /**
+   * A `finally` drops the error when it returns, breaks or throws, also in a function that it calls. So the error is judged before it, and then it goes on:
+   * `try { … } finally { … }` becomes `try { … } catch (error) { $.caught(error); throw error; } finally { … }`.
+   * A `catch` can fail too, so a `try` that has one becomes a block of its own inside the new one.
+   */
+  #judgingFinally(statement: ts.TryStatement, last: ts.Block): ts.TryStatement {
+    const f = this.#factory;
+    const work = statement.catchClause ? f.createBlock([f.createTryStatement(statement.tryBlock, statement.catchClause, undefined)], true) : statement.tryBlock;
+    const error = this.#errorName();
+    return f.updateTryStatement(statement, work, f.createCatchClause(f.createVariableDeclaration(error), f.createBlock([this.#judged(error), f.createThrowStatement(error)], true)), last);
+  }
+
+  #judged(error: ts.Identifier): ts.Statement {
+    return this.#factory.createExpressionStatement(this.#call('caught', [error]));
+  }
+
+  /** A name that the file has nowhere. */
+  #errorName(): ts.Identifier {
+    return this.#factory.createUniqueName('error', ts.GeneratedIdentifierFlags.Optimistic | ts.GeneratedIdentifierFlags.FileLevel);
+  }
+
+  /** `Error('…')` makes an error as `new Error('…')` does. */
+  #isErrorClass(node: ts.Expression): boolean {
+    return ts.isIdentifier(node) && ERRORS.has(node.text) && this.#names.isGlobal(node);
   }
 
   #isGlobal(node: ts.Node, name: string): boolean {
@@ -357,11 +408,9 @@ export class Rewriter {
   }
 
   rewrite(source: string, fileName: string): string {
-    const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-    const result = ts.transform(file, [(context) => (root) => new FileRewrite(context, new Names(root)).file(root, this.#operatorsUrl)]);
-    const [transformed] = result.transformed;
-    if (!transformed) throw new TypeError(`could not rewrite ${fileName}`);
-    const typed = ts.createPrinter().printFile(transformed);
-    return ts.transpileModule(typed, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, verbatimModuleSyntax: true } }).outputText;
+    const rewrite: ts.TransformerFactory<ts.SourceFile> = (context) => (root) => new FileRewrite(context, new Names(root)).file(root, this.#operatorsUrl);
+    // The map in the result leads back to the lines of the app, so a reason can name them.
+    const compilerOptions = { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, verbatimModuleSyntax: true, inlineSourceMap: true };
+    return ts.transpileModule(source, { fileName, transformers: { before: [rewrite] }, compilerOptions }).outputText;
   }
 }

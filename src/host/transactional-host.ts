@@ -38,7 +38,7 @@ export class TransactionalHost {
       } catch (error) {
         transaction.rollback();
         if (error instanceof DeadlineExceeded) return Response.json({ error: 'the request took too long and its writes were undone' }, { status: 503 });
-        throw error;
+        return Response.json({ error: 'the request failed and its writes were undone' }, { status: 500 });
       }
     });
   }

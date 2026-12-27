@@ -9,6 +9,8 @@ export type Finding =
       readonly label: Violated['label'];
       /** The request and the rows that the solver found. */
       readonly counterexample: string;
+      /** The invariants that the checker cannot read, so it did not assume them before the request. One of them can rule the counterexample out. */
+      readonly notAssumed: readonly string[];
       /** The real requests that broke the invariant. Undefined when the replay did not reach it within its depth. */
       readonly reachedBy: readonly string[] | undefined;
     };

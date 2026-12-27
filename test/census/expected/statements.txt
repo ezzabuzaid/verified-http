@@ -54,11 +54,11 @@ FOLLOWED    | decimal | for (let i = 0; i < v; i++) { if (i === 3) return 'many'
 REFUSED     | text    | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
 REFUSED     | truth   | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
 REFUSED     | date    | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
-FOLLOWED    | integer | let n = 0; for (const x of v) n += 1; return n;
-FOLLOWED    | decimal | let n = 0; for (const x of v) n += 1; return n;
-SILENT      | text    | let n = 0; for (const x of v) n += 1; return n;
-FOLLOWED    | truth   | let n = 0; for (const x of v) n += 1; return n;
-FOLLOWED    | date    | let n = 0; for (const x of v) n += 1; return n;
+REFUSED     | integer | let n = 0; for (const x of v) n += 1; return n;
+REFUSED     | decimal | let n = 0; for (const x of v) n += 1; return n;
+REFUSED     | text    | let n = 0; for (const x of v) n += 1; return n;
+REFUSED     | truth   | let n = 0; for (const x of v) n += 1; return n;
+REFUSED     | date    | let n = 0; for (const x of v) n += 1; return n;
 FOLLOWED    | integer | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
 FOLLOWED    | decimal | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
 FOLLOWED    | text    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
@@ -94,11 +94,11 @@ REFUSED     | decimal | try { return `${v}`; } catch { return 'caught'; }
 REFUSED     | text    | try { return `${v}`; } catch { return 'caught'; }
 REFUSED     | truth   | try { return `${v}`; } catch { return 'caught'; }
 REFUSED     | date    | try { return `${v}`; } catch { return 'caught'; }
-FOLLOWED    | integer | try { return v.trim(); } catch { return 'caught'; }
-FOLLOWED    | decimal | try { return v.trim(); } catch { return 'caught'; }
-SILENT      | text    | try { return v.trim(); } catch { return 'caught'; }
-FOLLOWED    | truth   | try { return v.trim(); } catch { return 'caught'; }
-FOLLOWED    | date    | try { return v.trim(); } catch { return 'caught'; }
+REFUSED     | integer | try { return v.trim(); } catch { return 'caught'; }
+REFUSED     | decimal | try { return v.trim(); } catch { return 'caught'; }
+REFUSED     | text    | try { return v.trim(); } catch { return 'caught'; }
+REFUSED     | truth   | try { return v.trim(); } catch { return 'caught'; }
+REFUSED     | date    | try { return v.trim(); } catch { return 'caught'; }
 FOLLOWED    | integer | return v;
 FOLLOWED    | decimal | return v;
 FOLLOWED    | text    | return v;

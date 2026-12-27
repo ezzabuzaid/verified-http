@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BoolTerm, IntTerm, Smt } from '../smt/smt.ts';
-
-/** The checker met code that it cannot follow. The verdict for the route becomes "unknown". */
-export class GaveUp extends Error {}
-
-/** The same refusal, outside a run of a handler: for example inside an invariant. */
-export class Unsupported extends Error {}
+import { StoreRejection } from '../store/table.ts';
+import { appErrors } from './app-errors.ts';
+import { Answered, AppThrew, describeError, GaveUp, StoreRejected, Unexplained } from './ending.ts';
+import type { Ending, LostEnding, MeantEnding } from './ending.ts';
+import { AppModule, Replay } from './owner.ts';
+import type { Owner } from './owner.ts';
+import { Refusal } from './refusal.ts';
+import { StillWaiting } from './waiting.ts';
 
 /**
  * The yes-or-no choices of one path through a piece of code.
@@ -129,7 +131,7 @@ export class OpenRun implements Followed {
     try {
       return work();
     } catch (error) {
-      if (error instanceof GaveUp) throw error;
+      if (error instanceof Refusal) throw error;
       // Nothing is lost: the code runs again on the paths where JavaScript runs it, and it throws there.
       return undefined;
     } finally {
@@ -172,16 +174,34 @@ class OpenInvariant implements Followed {
   oblige(): void {}
 }
 
-/** One evaluation of one invariant. Code that it started and that goes on after it is not part of it. */
-class InvariantEvaluation {
-  #open: OpenInvariant | undefined = new OpenInvariant();
+/**
+ * One evaluation of one invariant. Code that it started and that goes on after it is not part of it.
+ * It keeps the first reason why its result says nothing, so a `catch` in the invariant cannot hide that.
+ */
+class InvariantEvaluation implements Owner {
+  readonly condition = new OpenInvariant();
+  #isOpen = true;
+  #reason: string | undefined;
 
-  open(use: string): OpenInvariant {
-    return this.#open ?? refuseStranger(use);
+  abandon(reason: string): void {
+    this.#reason ??= reason;
+  }
+
+  /** No invariant needs to handle an error, so none is asked whether somebody meant it. */
+  caught(error: unknown): void {
+    this.abandon(`an error reached a "catch" or a "finally" of the invariant (${describeError(error)})`);
   }
 
   close(): void {
-    this.#open = undefined;
+    this.#isOpen = false;
+  }
+
+  get isOpen(): boolean {
+    return this.#isOpen;
+  }
+
+  get reasonGivenUp(): string | undefined {
+    return this.#reason;
   }
 }
 
@@ -189,15 +209,18 @@ class InvariantEvaluation {
  * One run of one handler along one path, on symbolic values.
  * The run is open until the handler answers. A real host keeps the writes at that moment and refuses each later use of the store, so a closed run refuses it too.
  */
-export class Execution {
+export class Execution implements Owner {
   readonly clock: IntTerm;
   readonly smt: Smt;
   readonly #decisions: Decisions;
   readonly #run: OpenRun;
   /** The one way to the run. An answer replaces it with a way that refuses. */
   #way: (use: string) => OpenRun = () => this.#run;
-  #gaveUp: string | undefined;
-  #failure: unknown;
+  /** The first reason why this run says nothing about the app. Nothing removes it. */
+  #lost: LostEnding | undefined;
+  /** What an answer means. An error that ends the handler changes it. */
+  #meant: (status: number) => MeantEnding = (status) => new Answered(status);
+  #isJudged = false;
   #fuel = 1_000;
   #calls = 1_000;
 
@@ -225,12 +248,12 @@ export class Execution {
 
   giveUp(reason: string): never {
     this.abandon(reason);
-    throw new GaveUp(reason);
+    throw new Refusal(reason);
   }
 
-  /** Records that the run cannot be followed, when there is no handler code to stop. */
+  /** Records that the run cannot be followed. It does not stop the code. */
   abandon(reason: string): void {
-    this.#gaveUp ??= reason;
+    this.#lost ??= new GaveUp(reason);
   }
 
   /** One step of a loop. A loop that takes too many steps ends the run. Late work counts too, because it can also have no end. */
@@ -246,18 +269,50 @@ export class Execution {
     if (this.#calls < 0) this.giveUp('the app called its functions more than 1,000 times in one run, as a deep or endless recursion does');
   }
 
-  /** The handler threw. A refusal of code outside the run, such as a worker that gave its error to the handler, ends the run here. */
+  /**
+   * An error ended the handler. Only two errors say that a real request fails too: one that a `throw` of the app made, and one that the store declares.
+   * A refusal can come from other code than this run, such as a promise that an earlier run made.
+   */
   failed(error: unknown): void {
-    if (error instanceof Unsupported) this.abandon(error.message);
-    this.#failure = error;
+    if (error instanceof Refusal) this.abandon(error.message);
+    else if (error instanceof StoreRejection) this.#meant = (status) => new StoreRejected(status);
+    else if (appErrors.has(error)) this.#meant = (status) => new AppThrew(status);
+    else this.#lost ??= new Unexplained(error, 'ended the handler');
   }
 
-  get failure(): unknown {
-    return this.#failure;
+  /**
+   * An error reached a `catch` or a `finally` of the app, which can drop it and answer as if the request failed.
+   * Handling the error of a `throw` of the app or of the store is normal code. Any other error is judged here, because nothing can judge it later.
+   */
+  caught(error: unknown): void {
+    if (error instanceof Refusal) this.abandon(error.message);
+    else if (!(error instanceof StoreRejection) && !appErrors.has(error)) this.#lost ??= new Unexplained(error, 'reached a "catch" or a "finally" of the app');
+  }
+
+  /** Work of this run failed, and nothing handled that. A run that has its ending keeps it: its answer was there before the failure, and the host keeps that answer. */
+  unhandled(error: unknown): void {
+    this.abandon(error instanceof Refusal ? error.message : `work that the handler did not wait for failed, and nothing handled the failure (${describeError(error)})`);
+  }
+
+  /** Says how the run ended. It is asked once, so late work that a timer starts cannot change a verdict. */
+  judge(answer: Response | StillWaiting): Ending {
+    this.#isJudged = true;
+    if (answer instanceof StillWaiting) {
+      const ending = (this.#lost ??= new GaveUp('the handler waits for something outside the store: a timer, a network call or a promise that nothing resolves'));
+      this.close();
+      return ending;
+    }
+    // Hono 5 gives its own context object when a handler behind a validator returns nothing. That object has no status.
+    if (!(answer instanceof Response)) return (this.#lost ??= new GaveUp('the handler gave no response'));
+    return this.#lost ?? this.#meant(answer.status);
+  }
+
+  get isJudged(): boolean {
+    return this.#isJudged;
   }
 
   get reasonGivenUp(): string | undefined {
-    return this.#gaveUp;
+    return this.#lost?.reason;
   }
 
   get path(): readonly BoolTerm[] {
@@ -273,28 +328,96 @@ export class Execution {
   }
 }
 
-/** Finds the run or the invariant that the current code belongs to, across every `await`. Code can belong to neither: a worker that the module of an app started. */
+/**
+ * Finds what the current code belongs to, across every `await`: a run, the evaluation of an invariant, the replay, or the module of the app.
+ * Nothing is there for code of the process around the check. Node.js also loses it in one place, the callback of a `FinalizationRegistry`.
+ */
 export class Executions {
-  readonly #storage = new AsyncLocalStorage<Execution | InvariantEvaluation>();
+  readonly #storage = new AsyncLocalStorage<Execution | InvariantEvaluation | Replay | AppModule>();
+  /** A module loads once in a process, so a later check of the same app must still know what went wrong in that load. */
+  readonly #apps = new Map<string, AppModule>();
+  /** The app that is checked now. */
+  #app: AppModule | undefined;
+  /** The last run, or the replay while it goes on. */
+  #latest: Execution | Replay | undefined;
 
-  run<Result>(execution: Execution, work: () => Result): Result {
-    return this.#storage.run(execution, work);
+  /** The app whose file is at this URL. From now on it is the one that is checked. */
+  app(url: string): AppModule {
+    const app = this.#apps.get(url) ?? new AppModule(url);
+    this.#apps.set(url, app);
+    this.#app = app;
+    this.#latest = undefined;
+    return app;
   }
 
-  /** Evaluates an invariant on symbolic values. */
-  evaluate<Result>(invariant: () => Result): Result {
-    const evaluation = new InvariantEvaluation();
+  /** Loads the module of an app. */
+  load<Result>(app: AppModule, work: () => Promise<Result>): Promise<Result> {
+    return this.#storage.run(app, work);
+  }
+
+  /** Sends real requests. The replay goes on until the promise jobs that they left behind are done, also those of a worker. No timer runs in between. */
+  async replay<Result>(work: () => Promise<Result>): Promise<Result> {
+    const replay = new Replay();
+    this.#latest = replay;
     try {
-      return this.#storage.run(evaluation, invariant);
+      return await this.#storage.run(replay, work);
     } finally {
-      evaluation.close();
+      await new Promise<void>((resolve) => process.nextTick(resolve));
+      this.#latest = undefined;
     }
   }
 
-  /** The run that the current code belongs to. Nothing is there for an invariant, a replay, a module that loads and a worker, so its absence does not say which of them runs. */
+  run<Result>(execution: Execution, work: () => Result): Result {
+    this.#latest = execution;
+    return this.#storage.run(execution, work);
+  }
+
+  /** Evaluates an invariant on symbolic values. It throws a `Refusal` when the result says nothing, also when the invariant caught the refusal or failed with another error. */
+  evaluate<Result>(invariant: () => Result): Result {
+    const evaluation = new InvariantEvaluation();
+    const result = this.#storage.run(evaluation, () => {
+      try {
+        return { value: invariant() };
+      } catch (error) {
+        evaluation.abandon(`the invariant ended with an error (${describeError(error)})`);
+        return undefined;
+      } finally {
+        evaluation.close();
+      }
+    });
+    if (evaluation.reasonGivenUp !== undefined || !result) throw new Refusal(evaluation.reasonGivenUp);
+    return result.value;
+  }
+
+  /** The run that the current code belongs to. Code of an invariant, of the replay and of the module belongs to no run. */
   current(): Execution | undefined {
     const current = this.#storage.getStore();
     return current instanceof Execution ? current : undefined;
+  }
+
+  /** The start of each `catch` and `finally` of the app: the error that arrived there is judged before the app can drop it. */
+  caught(error: unknown): void {
+    this.#owner()?.caught(error);
+  }
+
+  /** A promise failed, and nothing handled that. Gives false when nothing says that the app made the promise. */
+  unhandled(error: unknown): boolean {
+    const current = this.#storage.getStore();
+    // The invariant gave its result already, so only the app itself can hear of work that it left behind.
+    const owner = current instanceof InvariantEvaluation ? this.#app : current;
+    owner?.unhandled(error);
+    return owner !== undefined;
+  }
+
+  /**
+   * Who hears what goes wrong in the current code.
+   * Code of the module, such as a worker, can work for the run or the replay that goes on now. Those take promise jobs only, so a timer of the module never runs during a run.
+   */
+  #owner(): Owner | undefined {
+    const current = this.#storage.getStore();
+    if (current instanceof Execution || current instanceof Replay || (current instanceof InvariantEvaluation && current.isOpen)) return current;
+    const ongoing = this.#latest instanceof Execution && this.#latest.isJudged ? undefined : this.#latest;
+    return ongoing ?? (current instanceof AppModule ? current : this.#app);
   }
 
   /**
@@ -302,19 +425,32 @@ export class Executions {
    * @param use what the code uses, such as `a condition`. The reason names it.
    */
   open(use: string): OpenRun | OpenInvariant {
-    return this.#storage.getStore()?.open(use) ?? refuseStranger(use);
+    const current = this.#storage.getStore();
+    if (current instanceof Execution) return current.open(use);
+    if (current instanceof InvariantEvaluation && current.isOpen) return current.condition;
+    return this.refuse(`code that belongs to no run of a handler used ${use}`);
+  }
+
+  /**
+   * The current code uses a value of a request or of a row. The code of an open run may do that, and so may an invariant and a worker that serves an open run.
+   * The module can also keep such a value and use it when no run goes on. The checker does not follow that, and the solver can be busy at that moment.
+   */
+  useValue(): void {
+    const use = 'a value of the request or of a row';
+    const owner = this.#owner();
+    if (owner instanceof Execution) this.current()?.open(use);
+    else if (owner instanceof AppModule) this.refuse(`code that belongs to no run of a handler used ${use}`);
+  }
+
+  /** Stops at code that the checker cannot follow. It never guesses. */
+  refuse(reason: string): never {
+    this.#owner()?.abandon(reason);
+    throw new Refusal(reason);
   }
 }
 
 export const executions = new Executions();
 
-function refuseStranger(use: string): never {
-  return refuse(`code that belongs to no run of a handler used ${use}`);
-}
-
-/** Stops at code that the checker cannot follow. It never guesses. */
 export function refuse(reason: string): never {
-  const execution = executions.current();
-  if (execution) execution.giveUp(reason);
-  throw new Unsupported(reason);
+  return executions.refuse(reason);
 }

@@ -95,6 +95,18 @@ route('/bug-and-with-its-error', openly((job) => {
 route('/bug-condition-with-its-error', openly((job) => {
   job.stop = job.amount > 5 && job.amount < 9;
 }));
+// The worker takes the refusal of the checker for a failure of the job.
+route('/bug-caught-refusal', quietly((job) => {
+  try {
+    if (job.amount > 5) job.stop = false;
+  } catch {
+    job.stop = true;
+  }
+}));
+// The worker asks nothing about the amount, so there is nothing to refuse.
+route('/bug-without-a-question', quietly((job) => {
+  job.stop = false;
+}));
 // For the largest amounts JavaScript rounds the sum, so the difference is not 2.
 route('/bug-sum-with-its-error', openly((job) => {
   job.stop = job.amount + 2 - job.amount === 2;

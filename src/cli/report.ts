@@ -36,7 +36,8 @@ export class Report {
     for (const reason of reasons) this.#lines.push(`      unknown: ${reason}`);
     route.findings.forEach((finding, index) => {
       if (finding.label !== 'VIOLATED') return;
-      this.#lines.push(`      invariant ${index + 1}: ${finding.counterexample}`);
+      const notAssumed = finding.notAssumed.length > 0 ? `. The checker could not assume ${finding.notAssumed.map((name) => `"${name}"`).join(', ')}` : '';
+      this.#lines.push(`      invariant ${index + 1}: ${finding.counterexample}${notAssumed}`);
       this.#lines.push(finding.reachedBy ? `        REAL BUG, reached by: ${finding.reachedBy.join('  ->  ')}` : '        NOT REACHED by real requests within the depth of the replay');
     });
   }

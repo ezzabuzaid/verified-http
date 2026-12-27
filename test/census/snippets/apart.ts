@@ -8,6 +8,6 @@ export const apart: ReadonlyMap<string, Snippet> = new Map([
   ['a recursion that the symbolic value never ends', { ...bare, kinds: [integer, decimal], body: "const down = (n: any): any => (n > 0 ? down(n - 1) : 'end'); return down(v);" }],
   // The same recursion with the condition turned around. Its first path ends at once, so the limit of 256 paths stops it. That order is luck.
   ['a recursion that ends on its first path', { ...bare, kinds: [integer, decimal], body: "const down = (n: any): any => (n <= 0 ? 'end' : down(n - 1)); return down(v);" }],
-  // The rewrite moves the `await` into an arrow function that is not async, so the whole file does not load and no route of it can be checked.
+  // An `await` cannot move into a function that is not async, so the rewrite leaves this right side in its place. If the rewrite moved it, the whole file would not load.
   ['an await on the right of &&', { ...bare, kinds: everyKind, body: 'const one = async () => 1; return v && (await one());' }],
 ]);

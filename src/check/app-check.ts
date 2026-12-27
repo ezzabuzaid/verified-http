@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import { AdmissionCheck } from '../replay/admission-check.ts';
@@ -11,16 +12,19 @@ import { SqliteDatabase } from '../store/sqlite-database.ts';
 import { AppLoader } from './app-loader.ts';
 import { InterruptedCheck } from './check-result.ts';
 import type { CheckResult, Finding, RouteResult } from './check-result.ts';
+import { executions } from './execution.ts';
 import { replayClock } from './manual-clock.ts';
+import type { AppModule } from './owner.ts';
 import { Rewriter } from './rewriter.ts';
 import { RouteProver } from './route-prover.ts';
 import type { AnyInvariant, RouteReport } from './route-prover.ts';
+import { StrayRejections } from './stray-rejections.ts';
 import { SymbolicRunner } from './symbolic-runner.ts';
 import type { Route } from './symbolic-runner.ts';
 import { Unknown, Violated } from './verdict.ts';
 
 /** What the file of an app exports. */
-interface AppModule {
+interface AppExports {
   readonly app: RequestTarget & { readonly routes: readonly Route[] };
   readonly schema: DatabaseSchema;
   readonly invariants: Readonly<Record<string, AnyInvariant>>;
@@ -100,7 +104,10 @@ export class AppCheck {
 
   async #result(): Promise<CheckResult> {
     const smt = await startSmt();
-    const { app, schema, invariants } = await this.#load();
+    const url = pathToFileURL(this.#file).href;
+    const module = executions.app(url);
+    using strays = new StrayRejections(module);
+    const { app, schema, invariants } = await this.#load(url, module).finally(() => strays.refuseFailure());
     const routes = distinctRoutes(app.routes);
 
     const proveStarted = performance.now();
@@ -109,21 +116,27 @@ export class AppCheck {
     const reports: RouteReport[] = [];
     for (const route of routes) reports.push(await prover.prove(route));
     const proveMilliseconds = millisecondsSince(proveStarted);
+    strays.refuseFailure();
 
     const replayStarted = performance.now();
     const explorer = new StateExplorer(app, new MemoryDatabase(schema), invariants, replayClock);
-    const exploration = await explorer.explore(actionsOf(reports), this.#depth);
+    const exploration = await executions.replay(() => explorer.explore(actionsOf(reports), this.#depth));
     const replay = { depth: this.#depth, states: exploration.states, requests: exploration.transitions.length, milliseconds: millisecondsSince(replayStarted) };
 
     const sqliteStarted = performance.now();
     const repeated = everyNth(exploration.transitions, 2_000);
-    const disagreements = await new AgreementCheck(app, new SqliteDatabase(schema), replayClock).disagreements(repeated);
+    const agreement = new AgreementCheck(app, new SqliteDatabase(schema), replayClock);
+    const disagreements = await executions.replay(() => agreement.disagreements(repeated));
     const sqlite = { requests: repeated.length, differences: disagreements, milliseconds: millisecondsSince(sqliteStarted) };
 
     const modelStarted = performance.now();
     const admitted = everyNth(exploration.transitions, 60);
     const { allowed, refused, undecided } = await new AdmissionCheck(smt, runner, schema).check(admitted);
     const model = { allowed, differences: refused, undecided, milliseconds: millisecondsSince(modelStarted) };
+
+    // Node.js reports a rejection when the promise jobs are done, so the last ones need one more turn. A module that failed at any time gets no verdict.
+    await nextTurn();
+    strays.refuseFailure();
 
     return {
       invariants: Object.keys(invariants),
@@ -137,10 +150,9 @@ export class AppCheck {
   }
 
   /** Loads the app in its rewritten form. */
-  async #load(): Promise<AppModule> {
-    const url = pathToFileURL(this.#file);
+  #load(url: string, module: AppModule): Promise<AppExports> {
     new AppLoader(new Rewriter(import.meta.resolve('./operators.ts')), new URL('.', url).href).install();
-    return import(url.href);
+    return executions.load(module, () => import(url));
   }
 
   #routeResult(report: RouteReport, exploration: Exploration): RouteResult {
@@ -148,7 +160,7 @@ export class AppCheck {
       if (verdict instanceof Unknown) return { invariant, label: verdict.label, reason: verdict.reason };
       if (!(verdict instanceof Violated)) return { invariant, label: verdict.label };
       const witness = exploration.witness(report.route, invariant);
-      return { invariant, label: verdict.label, counterexample: verdict.counterexample.describe(), reachedBy: witness?.map((action) => action.label) };
+      return { invariant, label: verdict.label, counterexample: verdict.counterexample.describe(), notAssumed: verdict.notAssumed, reachedBy: witness?.map((action) => action.label) };
     });
     return { method: report.route.method, path: report.route.path, paths: report.paths, findings };
   }

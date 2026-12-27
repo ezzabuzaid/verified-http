@@ -29,9 +29,12 @@ export class Proved {
 export class Violated {
   readonly label = 'VIOLATED';
   readonly counterexample: Counterexample;
+  /** The names of the invariants that the checker cannot read, so the solver did not assume them. One of them can rule the state out. */
+  readonly notAssumed: readonly string[];
 
-  constructor(counterexample: Counterexample) {
+  constructor(counterexample: Counterexample, notAssumed: readonly string[]) {
     this.counterexample = counterexample;
+    this.notAssumed = notAssumed;
   }
 }
 

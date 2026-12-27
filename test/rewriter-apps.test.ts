@@ -65,11 +65,13 @@ void test('a worker that belongs to the run of no handler takes no decision, so 
   const verdicts = result.routes.map((route) => [route.path, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label))]);
   assert.deepEqual(verdicts, [
     ['/tasks', 'PROVED'],
-    ['/bug-and', 'VIOLATED'],
-    ['/bug-or', 'VIOLATED'],
-    ['/bug-if', 'VIOLATED'],
+    ['/bug-and', 'UNKNOWN: code that belongs to no run of a handler used a condition'],
+    ['/bug-or', 'UNKNOWN: code that belongs to no run of a handler used a condition'],
+    ['/bug-if', 'UNKNOWN: code that belongs to no run of a handler used a condition'],
     ['/bug-and-with-its-error', 'UNKNOWN: code that belongs to no run of a handler used a condition'],
     ['/bug-condition-with-its-error', 'UNKNOWN: code that belongs to no run of a handler used a condition'],
+    ['/bug-caught-refusal', 'UNKNOWN: code that belongs to no run of a handler used a condition'],
+    ['/bug-without-a-question', 'VIOLATED'],
     ['/bug-sum-with-its-error', 'UNKNOWN: code that belongs to no run of a handler used whole-number arithmetic'],
   ]);
   assert.deepEqual(result.provedButBroken, []);
@@ -142,8 +144,12 @@ void test.each([{ path: '/no-and' }, { path: '/helper' }], ({ path }) =>
   }),
 );
 
-void test('an invariant with a write behind || gives no verdict', async () => {
+void test('an invariant with a write behind || is UNKNOWN', async () => {
   const check = new AppCheck(join(import.meta.dirname, 'apps/invariant-effect.ts'), 1);
 
-  await assert.rejects(check.check(), /an invariant must be a plain condition/);
+  const result = await check.check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  const reasons = result.routes.map((route) => [route.path, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label))]);
+  assert.deepEqual(reasons, [['/tasks', 'UNKNOWN: an invariant must be a plain condition, without "if", "? :" or a write behind "&&" or "||"']]);
 });

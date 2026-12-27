@@ -15,6 +15,8 @@ export class AppLoader {
   }
 
   install(): void {
+    // A stack trace of rewritten code then has the lines of the app.
+    process.setSourceMapsEnabled(true);
     registerHooks({
       load: (url, context, nextLoad) => {
         if (!url.startsWith(this.#root) || !url.endsWith('.ts') || url.includes('/node_modules/')) return nextLoad(url, context);

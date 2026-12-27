@@ -3,9 +3,12 @@ import type { RequestTarget } from '../host/transactional-host.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
 import type { BoolTerm, Smt } from '../smt/smt.ts';
 import { SymbolicDatabase } from '../store/symbolic/symbolic-database.ts';
+import type { TableState } from '../store/symbolic/table-state.ts';
+import { GaveUp } from './ending.ts';
+import type { Ending, MeantEnding } from './ending.ts';
 import { Decisions, Execution, executions } from './execution.ts';
 import { SymbolicRequest } from './symbolic-request.ts';
-import { runUntilItWaits, StillWaiting } from './waiting.ts';
+import { runUntilItWaits } from './waiting.ts';
 
 export interface Route {
   readonly method: string;
@@ -15,28 +18,25 @@ export interface Route {
 /** The farthest moment that the clock of a check run shows, in milliseconds since 1970. */
 const FARTHEST_NOW = 4_000_000_000_000_000;
 
-/** One run of one handler along one path: what it was given and what it did. */
+/** One run of one handler along one path: what it was given, what it did and how it ended. */
 export class SymbolicRun {
   readonly execution: Execution;
   readonly database: SymbolicDatabase;
   readonly request: SymbolicRequest;
-  readonly status: number;
-  /** Why the checker cannot follow this path. It is read once, so late work that a timer starts cannot change a verdict. */
-  readonly reasonGivenUp: string | undefined;
+  readonly ending: Ending;
   readonly #smt: Smt;
 
-  constructor(smt: Smt, execution: Execution, database: SymbolicDatabase, request: SymbolicRequest, status: number) {
+  constructor(smt: Smt, execution: Execution, database: SymbolicDatabase, request: SymbolicRequest, ending: Ending) {
     this.#smt = smt;
     this.execution = execution;
     this.database = database;
     this.request = request;
-    this.status = status;
-    this.reasonGivenUp = execution.reasonGivenUp;
+    this.ending = ending;
   }
 
-  /** A request that fails is undone, so only a request that succeeds changes the data. */
-  get committed(): boolean {
-    return this.status < 500;
+  /** The database after the request. A request that fails is undone. Only an ending that says something about the app has a database after it. */
+  after(ending: MeantEnding): ReadonlyMap<string, TableState> {
+    return ending.committed ? this.database.after() : this.database.before();
   }
 
   /** What is true before the request, whatever the handler does. */
@@ -71,18 +71,13 @@ export class SymbolicRunner {
       const request = new SymbolicRequest(this.#smt);
       const init = { method: route.method, headers: { 'content-type': 'application/json' }, body: '{}' };
       const env = { ...database.tables(), check: new CheckSession(execution, request) };
-      const response = await runUntilItWaits(() => executions.run(execution, () => this.#answer(execution, route.path, init, env)));
-      let status = 500;
-      if (response instanceof StillWaiting) {
-        execution.abandon('the handler waits for something outside the store: a timer, a network call or a promise that nothing resolves');
-        execution.close();
-      } else {
-        status = response.status;
-      }
-      if (count === 256) execution.abandon('the handler has more than 256 paths');
-      const run: SymbolicRun = new SymbolicRun(this.#smt, execution, database, request, status);
-      decisions = run.reasonGivenUp ? undefined : execution.nextDecisions();
-      yield run;
+      const answer = await runUntilItWaits(() => executions.run(execution, () => this.#answer(execution, route.path, init, env)));
+      const judged = execution.judge(answer);
+      // The last path stands for all the paths after it, so not even an error that no request can meet may end it in another way.
+      const ending: Ending = judged instanceof GaveUp || count < 256 ? judged : new GaveUp('the handler has more than 256 paths');
+      // An error that nobody meant ends only its own path. The other paths can still show a bug.
+      decisions = ending instanceof GaveUp ? undefined : execution.nextDecisions();
+      yield new SymbolicRun(this.#smt, execution, database, request, ending);
     }
   }
 
@@ -90,6 +85,10 @@ export class SymbolicRunner {
   async #answer(execution: Execution, path: string, init: RequestInit, env: object): Promise<Response> {
     try {
       return await this.#app.request(path, init, env);
+    } catch (error) {
+      // The error handler of the app threw too. The host answers 500 then.
+      execution.failed(error);
+      return new Response(null, { status: 500 });
     } finally {
       execution.close();
     }
