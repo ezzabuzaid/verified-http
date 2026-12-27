@@ -37,6 +37,7 @@ void test('only a throw of the app and a rejection of the store count as a faile
     ['/printers/throws', 'PROVED'],
     ['/printers/uses-what-the-checker-lacks', nobody('TypeError: task.status.trim is not a function')],
     ['/bug-beside-an-error', 'VIOLATED'],
+    ['/admin/bug', nobody('HTTPException with the status 401')],
   ]);
   assert.deepEqual(result.provedButBroken, []);
 });
@@ -96,6 +97,24 @@ void test('a verdict that was reached without an invariant that the checker cann
   assert.match(stdout, /^POST \/tasks +UNKNOWN +PROVED +2 paths$/m);
   assert.match(stdout, /^POST \/finish +UNKNOWN +VIOLATED +4 paths$/m);
   assert.match(stdout, /^ +invariant 2: the request \{.*\} is answered 200 when .*\. The checker could not assume "a total is at most 500"$/m);
+});
+
+void test('an invariant that fails on real values is not judged by the replay, the report says why, and the replay goes on for the other invariant', async () => {
+  const root = join(import.meta.dirname, '..');
+
+  const { stdout, stderr } = await run(process.execPath, ['src/cli/check.ts', 'test/apps/invariants-that-throw.ts', '2'], { cwd: root });
+
+  const outside = 'the handler uses process.env.MAX, which is outside the store';
+  assert.match(stdout, /^POST \/tasks +PROVED +UNKNOWN +UNKNOWN +UNKNOWN +2 paths$/m);
+  assert.match(stdout, /^POST \/bug +VIOLATED +UNKNOWN +UNKNOWN +UNKNOWN +4 paths$/m);
+  assert.deepEqual(stdout.match(/REAL BUG.*$/gm), ['REAL BUG, reached by: POST /tasks {}  ->  POST /bug {"id":1}']);
+  assert.match(stdout, /^soundness: .* the replay broke: 0$/m);
+  assert.deepEqual(stdout.match(/^not judged by the replay: .*$/gm), [
+    `not judged by the replay: invariant 2, with the environment (${outside})`,
+    "not judged by the replay: invariant 3, with a missing limit (the invariant ended with an error (TypeError: Cannot read properties of undefined (reading 'most')))",
+    `not judged by the replay: invariant 4, with a catch (${outside})`,
+  ]);
+  assert.equal(stderr, '');
 });
 
 // The runner of the tests listens for unhandled rejections too, so these checks run in a process of their own.

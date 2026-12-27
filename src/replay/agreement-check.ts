@@ -1,6 +1,7 @@
 import { replayBudget } from '../check/manual-clock.ts';
 import type { ManualClock } from '../check/manual-clock.ts';
 import { Deadline } from '../host/deadline.ts';
+import { jsonRequest } from '../host/json-request.ts';
 import { TransactionalHost } from '../host/transactional-host.ts';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import type { ConcreteDatabase } from '../store/table.ts';
@@ -28,8 +29,8 @@ export class AgreementCheck {
       this.#database.restore(transition.before);
       this.#clock.set(transition.clock);
       replayBudget.refill();
-      const init = { method: transition.action.route.method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(transition.action.body) };
-      const response = await this.#host.request(transition.action.route.path, init);
+      const { route, body } = transition.action;
+      const response = await this.#host.request(route.path, jsonRequest(route.method, body));
       const after = this.#database.snapshot();
       if (response.status !== transition.status || after !== transition.after) {
         disagreements.push(`${transition.action.label} on ${transition.before}: ${this.#database.name} answered ${response.status} and holds ${after}; expected ${transition.status} and ${transition.after}`);

@@ -8,8 +8,10 @@ import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
 import { appErrors } from './app-errors.ts';
 import { executions, OpenRun, refuse } from './execution.ts';
 import type { Executions } from './execution.ts';
+import { honoApps } from './hono-apps.ts';
 import { replayBudget, replayClock } from './manual-clock.ts';
 import type { ManualClock, StepBudget } from './manual-clock.ts';
+import { requestGuard } from './request-guard.ts';
 
 type Binary = (left: any, right: any) => unknown;
 
@@ -197,14 +199,19 @@ export class Operators {
     else this.#budget.spend();
   }
 
-  /** The entry of a function of the app. Only a check run counts it: the functions of a file also run while it loads, and an invariant is a function too. */
-  enter(): void {
+  /**
+   * The entry of a function of the app. Only a check run counts it: the functions of a file also run while it loads, and an invariant is a function too.
+   * @param received the values of the parameters of the function
+   */
+  enter(...received: unknown[]): void {
     this.#executions.current()?.enter();
+    requestGuard.enter(received);
   }
 
-  /** `new X(…)` or `Error(…)`: gives the value, and remembers an error as one that the app made. */
+  /** `new X(…)` or `Error(…)`: gives the value, remembers an error as one that the app made, and watches a Hono app. */
   made(value: unknown): unknown {
     appErrors.made(value);
+    honoApps.watch(value);
     return value;
   }
 
@@ -217,15 +224,6 @@ export class Operators {
   /** The start of each `catch` and `finally` of the app: gives the error to the checker before the app can drop it. */
   caught(error: unknown): void {
     this.#executions.caught(error);
-  }
-
-  /** The function that an app gives to `onError`. An error that reaches it ended a handler, whatever the function answers. */
-  errorHandler(handler: unknown): unknown {
-    if (typeof handler !== 'function') return handler;
-    return (error: unknown, ...rest: unknown[]) => {
-      this.#executions.current()?.failed(error);
-      return handler(error, ...rest);
-    };
   }
 
   /** `Date.now()`: any moment in a check run, the replay clock in a replay. */

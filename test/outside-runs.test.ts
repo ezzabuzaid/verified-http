@@ -68,6 +68,26 @@ void test('work of the module that fails for the first time in the replay ends t
   });
 });
 
+// The failure also ends the worker, so the jobs of every later request would stay undone.
+void test('a job of a route that fails in a worker of the module ends the check without a verdict', async () => {
+  const ended = run(process.execPath, ['src/cli/check.ts', 'test/apps/failing-worker.ts', '1'], { cwd: root });
+
+  await assert.rejects(ended, {
+    code: 1,
+    stdout: '',
+    stderr: '\n=== test/apps/failing-worker.ts\nERROR: code of the app that belongs to no route failed, and nothing handled the failure (Error: the job failed). No route has a verdict\n',
+  });
+});
+
+void test('a check leaves no listener for unhandled rejections in its process', async () => {
+  const before = process.listenerCount('unhandledRejection');
+
+  const result = await new AppCheck(join(import.meta.dirname, 'apps/module-in-order.ts'), 1).check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  assert.equal(process.listenerCount('unhandledRejection'), before);
+});
+
 void test('work of a real request that fails in the replay changes no verdict', async () => {
   const { stdout, stderr } = await run(process.execPath, ['src/cli/check.ts', 'test/apps/full-log.ts', '3'], { cwd: root });
 

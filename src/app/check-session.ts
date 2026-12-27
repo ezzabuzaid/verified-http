@@ -16,10 +16,6 @@ export class CheckSession {
     this.#execution.open('the body of the request');
     return this.#request.read(schema);
   }
-
-  failed(error: unknown): void {
-    this.#execution.failed(error);
-  }
 }
 
 /** The check session of a request, when the request is part of a check run. */

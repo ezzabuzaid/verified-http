@@ -60,6 +60,8 @@ export interface CheckResult {
   readonly routes: readonly RouteResult[];
   readonly proveMilliseconds: number;
   readonly replay: { readonly depth: number; readonly states: number; readonly requests: number; readonly milliseconds: number };
+  /** Each invariant that failed in the replay, with the reason. On such a database the replay cannot say whether a request broke it. */
+  readonly notJudged: readonly { readonly invariant: string; readonly reason: string }[];
   /** Each route and invariant that the prover called PROVED and the replay broke. */
   readonly provedButBroken: readonly string[];
   /** The in-memory database against SQLite. */

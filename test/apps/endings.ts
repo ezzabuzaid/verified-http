@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { basicAuth } from 'hono/basic-auth';
 import { HTTPException } from 'hono/http-exception';
 import * as z from 'zod';
 import { database, defineApp, input, integer, table, text } from '../../src/index.ts';
@@ -112,4 +113,11 @@ app.post('/bug-beside-an-error', input(Id), async (c) => {
   if (task.total > 5) limits.daily!.most;
   await c.env.tasks.update(id, { done: task.total + 1 });
   return c.json({}, 200);
+});
+
+// Hono itself throws the 401. The request of the checker has no password, so it never reaches the wrong write behind it.
+app.use('/admin/*', basicAuth({ username: 'admin', password: 'secret' }));
+app.post('/admin/bug', async (c) => {
+  await c.env.tasks.insert({ total: 0, done: 1, status: 'open' });
+  return c.json({}, 201);
 });

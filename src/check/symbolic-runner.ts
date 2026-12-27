@@ -1,4 +1,5 @@
 import { CheckSession } from '../app/check-session.ts';
+import { jsonRequest } from '../host/json-request.ts';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
 import type { BoolTerm, Smt } from '../smt/smt.ts';
@@ -69,7 +70,7 @@ export class SymbolicRunner {
       const execution: Execution = new Execution(this.#smt, decisions, this.#smt.int('now'));
       const database = new SymbolicDatabase(this.#schema, this.#smt, execution);
       const request = new SymbolicRequest(this.#smt);
-      const init = { method: route.method, headers: { 'content-type': 'application/json' }, body: '{}' };
+      const init = jsonRequest(route.method, {});
       const env = { ...database.tables(), check: new CheckSession(execution, request) };
       const answer = await runUntilItWaits(() => executions.run(execution, () => this.#answer(execution, route.path, init, env)));
       const judged = execution.judge(answer);

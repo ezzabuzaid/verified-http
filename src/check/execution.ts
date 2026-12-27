@@ -372,7 +372,7 @@ export class Executions {
     return this.#storage.run(execution, work);
   }
 
-  /** Evaluates an invariant on symbolic values. It throws a `Refusal` when the result says nothing, also when the invariant caught the refusal or failed with another error. */
+  /** Evaluates an invariant, on symbolic values in the proof and on real ones in the replay. It throws a `Refusal` when the result says nothing, also when the invariant caught the refusal or failed with another error. */
   evaluate<Result>(invariant: () => Result): Result {
     const evaluation = new InvariantEvaluation();
     const result = this.#storage.run(evaluation, () => {
@@ -393,6 +393,18 @@ export class Executions {
   current(): Execution | undefined {
     const current = this.#storage.getStore();
     return current instanceof Execution ? current : undefined;
+  }
+
+  /** Whether the current code works for a run, also when it is code of the module, such as a worker. */
+  get isInRun(): boolean {
+    return this.#storage.getStore() !== undefined && this.#owner() instanceof Execution;
+  }
+
+  /** An error handler of a Hono app takes this error, so it ended a handler, whatever the error handler answers. */
+  failed(error: unknown): void {
+    const owner = this.#owner();
+    if (owner instanceof Execution) owner.failed(error);
+    else owner?.caught(error);
   }
 
   /** The start of each `catch` and `finally` of the app: the error that arrived there is judged before the app can drop it. */

@@ -18,11 +18,19 @@ export class AppLoader {
     // A stack trace of rewritten code then has the lines of the app.
     process.setSourceMapsEnabled(true);
     registerHooks({
+      resolve: (specifier, context, nextResolve) => {
+        const isFactory = specifier === 'hono/factory' && this.#isOfApp(context.parentURL ?? '');
+        return isFactory ? { url: import.meta.resolve('./hono-factory.ts'), shortCircuit: true } : nextResolve(specifier, context);
+      },
       load: (url, context, nextLoad) => {
-        if (!url.startsWith(this.#root) || !url.endsWith('.ts') || url.includes('/node_modules/')) return nextLoad(url, context);
+        if (!this.#isOfApp(url)) return nextLoad(url, context);
         const path = fileURLToPath(url);
         return { format: 'module', shortCircuit: true, source: this.#rewriter.rewrite(readFileSync(path, 'utf8'), path) };
       },
     });
+  }
+
+  #isOfApp(url: string): boolean {
+    return url.startsWith(this.#root) && url.endsWith('.ts') && !url.includes('/node_modules/');
   }
 }

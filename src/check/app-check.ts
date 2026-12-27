@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { METHODS } from 'hono/router';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import { AdmissionCheck } from '../replay/admission-check.ts';
 import { AgreementCheck } from '../replay/agreement-check.ts';
@@ -13,12 +14,13 @@ import { AppLoader } from './app-loader.ts';
 import { InterruptedCheck } from './check-result.ts';
 import type { CheckResult, Finding, RouteResult } from './check-result.ts';
 import { executions } from './execution.ts';
+import { honoApps } from './hono-apps.ts';
 import { replayClock } from './manual-clock.ts';
 import type { AppModule } from './owner.ts';
 import { Rewriter } from './rewriter.ts';
 import { RouteProver } from './route-prover.ts';
 import type { AnyInvariant, RouteReport } from './route-prover.ts';
-import { StrayRejections } from './stray-rejections.ts';
+import { AppFailed, StrayRejections } from './stray-rejections.ts';
 import { SymbolicRunner } from './symbolic-runner.ts';
 import type { Route } from './symbolic-runner.ts';
 import { Unknown, Violated } from './verdict.ts';
@@ -30,11 +32,18 @@ interface AppExports {
   readonly invariants: Readonly<Record<string, AnyInvariant>>;
 }
 
-/** The routes that answer one method, each of them once. Hono lists a route again for each of its handlers. */
-function distinctRoutes(routes: readonly Route[]): Route[] {
+/**
+ * The routes that answer one method, each of them once. Hono lists a route again for each of its handlers.
+ * A route of `app.all` becomes one route for each method that Hono or the app names. A handler cannot treat a method without a name in its own way: it would have to read the method, and that is refused.
+ */
+function distinctRoutes(entries: readonly Route[]): Route[] {
+  const routes = entries.filter((entry) => !honoApps.isMiddleware(entry));
+  const named = new Set([...METHODS.map((method) => method.toUpperCase()), ...routes.map((route) => route.method)]);
+  named.delete('ALL');
   const byLabel = new Map<string, Route>();
   for (const { method, path } of routes) {
-    if (method !== 'ALL') byLabel.set(`${method} ${path}`, { method, path });
+    const answered = method === 'ALL' ? named : [method];
+    for (const each of answered) byLabel.set(`${each} ${path}`, { method: each, path });
   }
   return [...byLabel.values()];
 }
@@ -108,6 +117,9 @@ export class AppCheck {
     const module = executions.app(url);
     using strays = new StrayRejections(module);
     const { app, schema, invariants } = await this.#load(url, module).finally(() => strays.refuseFailure());
+    if (!honoApps.isDefined(app)) {
+      throw new AppFailed('the export "app" is not an app that defineApp made, so the checker cannot see its errors. Export the app that defineApp(schema) gives, and add any other Hono app to it with app.route()');
+    }
     const routes = distinctRoutes(app.routes);
 
     const proveStarted = performance.now();
@@ -143,6 +155,7 @@ export class AppCheck {
       routes: reports.map((report) => this.#routeResult(report, exploration)),
       proveMilliseconds,
       replay,
+      notJudged: [...exploration.notJudged].map(([invariant, reason]) => ({ invariant, reason })),
       provedButBroken: provedButBroken(reports, exploration),
       sqlite,
       model,

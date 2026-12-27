@@ -1,4 +1,5 @@
 import { inspect } from 'node:util';
+import { HTTPException } from 'hono/http-exception';
 
 /** The app or the store meant this ending. The real host ends the request in the same way, so a proof may use it. */
 abstract class Meant {
@@ -69,8 +70,16 @@ export function isLost(ending: Ending): ending is LostEnding {
   return ending instanceof GaveUp || ending instanceof Unexplained;
 }
 
-/** The name and the message of an error on one line, for a reason. */
+/** The name and the message of an error, and also the status of an `HTTPException`, which can have no message. */
+function textOf(error: unknown): string {
+  if (error instanceof HTTPException) {
+    const status = `HTTPException with the status ${error.status}`;
+    return error.message ? `${status}: ${error.message}` : status;
+  }
+  return error instanceof Error ? `${error.name}: ${error.message}` : inspect(error, { depth: -1 });
+}
+
+/** An error on one line, for a reason. */
 export function describeError(error: unknown): string {
-  const text = error instanceof Error ? `${error.name}: ${error.message}` : inspect(error, { depth: -1 });
-  return text.replace(/\s+/g, ' ');
+  return textOf(error).replace(/\s+/g, ' ');
 }

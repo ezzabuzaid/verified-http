@@ -47,6 +47,11 @@ function waits(node: ts.Node): boolean {
   return ts.isAwaitExpression(node) || ts.isYieldExpression(node) || (ts.forEachChild(node, waits) ?? false);
 }
 
+/** Whether the name `arguments` stands in a function. An inner function can have its own, but then one value too many is looked at, and no harm is done. */
+function usesArguments(node: ts.Node): boolean {
+  return (ts.isIdentifier(node) && node.text === 'arguments') || (ts.forEachChild(node, usesArguments) ?? false);
+}
+
 /** An expression without the parentheses and the types around it. */
 function bare(expression: ts.Expression): ts.Expression {
   const isWrapped = ts.isParenthesizedExpression(expression) || ts.isNonNullExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isTypeAssertionExpression(expression);
@@ -157,18 +162,20 @@ class FileRewrite {
    */
   #counted(original: ts.Node, node: ts.Node): ts.Node {
     const f = this.#factory;
-    if (ts.isBlock(node) && ts.isFunctionLike(original.parent)) return f.updateBlock(node, [f.createExpressionStatement(this.#call('enter', [])), ...node.statements]);
-    if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
-      return f.updateArrowFunction(node, node.modifiers, node.typeParameters, node.parameters, node.type, node.equalsGreaterThanToken, this.#entering(node.body));
+    if (ts.isBlock(node) && ts.isFunctionLike(original.parent)) {
+      return f.updateBlock(node, [f.createExpressionStatement(this.#call('enter', this.#received(original.parent))), ...node.statements]);
+    }
+    if (ts.isArrowFunction(node) && ts.isArrowFunction(original) && !ts.isBlock(node.body)) {
+      return f.updateArrowFunction(node, node.modifiers, node.typeParameters, node.parameters, node.type, node.equalsGreaterThanToken, this.#entering(node.body, this.#received(original)));
     }
     const runsBeforeBody =
       ts.isParameter(original) ||
       ts.isPropertyDeclaration(original) ||
       (ts.isBindingElement(original) && ts.isParameter(ts.walkUpBindingElementsAndPatterns(original)));
     if (!runsBeforeBody || !original.initializer || !makesCall(original.initializer)) return node;
-    if (ts.isParameter(node) && node.initializer) return f.updateParameterDeclaration(node, node.modifiers, node.dotDotDotToken, node.name, node.questionToken, node.type, this.#entering(node.initializer));
-    if (ts.isPropertyDeclaration(node) && node.initializer) return f.updatePropertyDeclaration(node, node.modifiers, node.name, node.questionToken ?? node.exclamationToken, node.type, this.#entering(node.initializer));
-    if (ts.isBindingElement(node) && node.initializer) return f.updateBindingElement(node, node.dotDotDotToken, node.propertyName, node.name, this.#entering(node.initializer));
+    if (ts.isParameter(node) && node.initializer) return f.updateParameterDeclaration(node, node.modifiers, node.dotDotDotToken, node.name, node.questionToken, node.type, this.#entering(node.initializer, []));
+    if (ts.isPropertyDeclaration(node) && node.initializer) return f.updatePropertyDeclaration(node, node.modifiers, node.name, node.questionToken ?? node.exclamationToken, node.type, this.#entering(node.initializer, []));
+    if (ts.isBindingElement(node) && node.initializer) return f.updateBindingElement(node, node.dotDotDotToken, node.propertyName, node.name, this.#entering(node.initializer, []));
     return node;
   }
 
@@ -199,10 +206,6 @@ class FileRewrite {
     if (this.#isMemberOfGlobal(original, 'Math', 'random')) return this.#call('outside', [f.createStringLiteral('Math.random')]);
     if (ts.isThrowStatement(node)) return f.updateThrowStatement(node, this.#call('thrown', [node.expression]));
     if (ts.isNewExpression(node) || (ts.isCallExpression(node) && ts.isCallExpression(original) && this.#isErrorClass(original.expression))) return this.#call('made', [node]);
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'onError') {
-      const [handler, ...rest] = node.arguments;
-      if (handler) return f.updateCallExpression(node, node.expression, node.typeArguments, [this.#call('errorHandler', [handler]), ...rest]);
-    }
     if (ts.isCatchClause(node)) return this.#judgingCatch(node);
     if (ts.isTryStatement(node) && node.finallyBlock) return this.#judgingFinally(node, node.finallyBlock);
     return node;
@@ -383,8 +386,17 @@ class FileRewrite {
   }
 
   /** `($.enter(), expression)`: an expression that runs as a function does, with its entry counted first. */
-  #entering(expression: ts.Expression): ts.Expression {
-    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#call('enter', []), expression));
+  #entering(expression: ts.Expression, received: readonly ts.Expression[]): ts.Expression {
+    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#call('enter', received), expression));
+  }
+
+  /** Everything that a function gets from its caller: its parameters by name, and `...arguments` when it uses that. */
+  #received(called: ts.SignatureDeclaration): ts.Expression[] {
+    const f = this.#factory;
+    const parameters = called.parameters.flatMap((parameter) => boundNames(parameter.name)).filter((name) => name !== 'this');
+    const received: ts.Expression[] = parameters.map((name) => f.createIdentifier(name));
+    if (!ts.isArrowFunction(called) && usesArguments(called)) received.push(f.createSpreadElement(f.createIdentifier('arguments')));
+    return received;
   }
 
   /** The body of a loop, with one step counted at its start. */

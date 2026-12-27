@@ -1,8 +1,11 @@
+import { executions } from '../check/execution.ts';
 import { replayBudget } from '../check/manual-clock.ts';
 import type { ManualClock } from '../check/manual-clock.ts';
+import { Refusal } from '../check/refusal.ts';
 import type { AnyInvariant } from '../check/route-prover.ts';
 import type { Route } from '../check/symbolic-runner.ts';
 import { Deadline } from '../host/deadline.ts';
+import { jsonRequest } from '../host/json-request.ts';
 import { TransactionalHost } from '../host/transactional-host.ts';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import type { ConcreteDatabase } from '../store/table.ts';
@@ -43,11 +46,14 @@ export class Transition {
 export class Exploration {
   /** The shortest sequence of requests that breaks an invariant, under the key `route|invariant`. */
   readonly witnesses: ReadonlyMap<string, readonly Action[]>;
+  /** The invariants that failed on some database, each with the first reason. */
+  readonly notJudged: ReadonlyMap<string, string>;
   readonly transitions: readonly Transition[];
   readonly states: number;
 
-  constructor(witnesses: ReadonlyMap<string, readonly Action[]>, transitions: readonly Transition[], states: number) {
+  constructor(witnesses: ReadonlyMap<string, readonly Action[]>, notJudged: ReadonlyMap<string, string>, transitions: readonly Transition[], states: number) {
     this.witnesses = witnesses;
+    this.notJudged = notJudged;
     this.transitions = transitions;
     this.states = states;
   }
@@ -76,6 +82,7 @@ export class StateExplorer {
 
   async explore(actions: readonly Action[], depth: number): Promise<Exploration> {
     const witnesses = new Map<string, readonly Action[]>();
+    const notJudged = new Map<string, string>();
     const transitions: Transition[] = [];
     const start = this.#database.snapshot();
     const seen = new Set([start]);
@@ -88,7 +95,7 @@ export class StateExplorer {
           const { status, after } = await this.#send(state.snapshot, action, clock);
           transitions.push(new Transition(state.snapshot, action, clock, status, after));
           const trace = [...state.trace, action];
-          const broken = this.#broken();
+          const broken = this.#broken(notJudged);
           for (const invariant of broken) {
             const key = `${action.route.method} ${action.route.path}|${invariant}`;
             if (!witnesses.has(key)) witnesses.set(key, trace);
@@ -102,20 +109,29 @@ export class StateExplorer {
       frontier = next;
     }
     this.#database.restore(start);
-    return new Exploration(witnesses, transitions, seen.size);
+    return new Exploration(witnesses, notJudged, transitions, seen.size);
   }
 
   async #send(snapshot: string, action: Action, clock: number): Promise<{ status: number; after: string }> {
     this.#database.restore(snapshot);
     this.#clock.set(clock);
     replayBudget.refill();
-    const init = { method: action.route.method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(action.body) };
-    const response = await this.#host.request(action.route.path, init);
+    const response = await this.#host.request(action.route.path, jsonRequest(action.route.method, action.body));
     return { status: response.status, after: this.#database.snapshot() };
   }
 
-  #broken(): string[] {
+  /** The invariants that the database breaks now. One that fails says nothing about the database, so it is noted and never counts as broken. */
+  #broken(notJudged: Map<string, string>): string[] {
     const view = this.#database.view();
-    return Object.entries(this.#invariants).filter(([, invariant]) => !invariant(view)).map(([name]) => name);
+    const broken: string[] = [];
+    for (const [name, invariant] of Object.entries(this.#invariants)) {
+      try {
+        if (!executions.evaluate(() => invariant(view))) broken.push(name);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        if (!notJudged.has(name)) notJudged.set(name, error.message);
+      }
+    }
+    return broken;
   }
 }
