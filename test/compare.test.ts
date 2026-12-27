@@ -67,12 +67,13 @@ void test('compare: the executor against itself has no difference', async () => 
     'the second is stricter: 0',
     'the second is looser: 0',
     'the two contradict: 0',
+    'the second follows more: 0',
     'compared: apps 1, routes 2, verdicts of a route and an invariant 8, pairs of the census 11',
   ]);
   assert.equal(differences.exitCode, 0);
 });
 
-void test('compare: each difference is one line, the lines are in three groups, and the exit code is 1', async () => {
+void test('compare: each difference is one line, the lines are in four groups, and the exit code is 1', async () => {
   const group = { name: 'two results', snippets: snippets([integer], ['return v;', 'return w;']) };
 
   const first = [await labelApp(executor, file), await labelGroup(executor, group)];
@@ -84,19 +85,45 @@ void test('compare: each difference is one line, the lines are in three groups, 
     '  unreadable-invariants.ts POST /tasks / plain: the first gives PROVED, the second gives UNKNOWN',
     '  census, two results, integer: return v;: the first gives FOLLOWED, the second gives REFUSED',
     'the second is looser:',
-    '  unreadable-invariants.ts POST /bug / with Math.abs: the first gives UNKNOWN, the second gives PROVED',
-    '  unreadable-invariants.ts POST /bug / with a catch: the first gives UNKNOWN, the second gives PROVED',
-    '  unreadable-invariants.ts POST /bug / with the length of a text: the first gives UNKNOWN, the second gives PROVED',
     '  census, two results, integer: return w;: the first gives FOLLOWED, the second gives SILENT',
     'the two contradict:',
     '  unreadable-invariants.ts POST /bug / plain: the first gives VIOLATED, the second gives PROVED',
+    'the second follows more:',
+    '  unreadable-invariants.ts POST /bug / with Math.abs: the first gives UNKNOWN, the second gives PROVED',
+    '  unreadable-invariants.ts POST /bug / with a catch: the first gives UNKNOWN, the second gives PROVED',
+    '  unreadable-invariants.ts POST /bug / with the length of a text: the first gives UNKNOWN, the second gives PROVED',
     'the second is stricter: 2',
-    'the second is looser: 4',
+    'the second is looser: 1',
     'the two contradict: 1',
+    'the second follows more: 3',
     'compared: apps 1, routes 2, verdicts of a route and an invariant 8, pairs of the census 2',
   ]);
   assert.equal(differences.exitCode, 1);
 });
+
+const sorts = ['stricter', 'looser', 'contradicting', 'followingMore'] as const;
+
+void test.each(
+  [
+    { first: 'FOLLOWED', second: 'REFUSED', sort: 'stricter' },
+    { first: 'SILENT', second: 'REFUSED', sort: 'stricter' },
+    // The first let a wrong result pass, and the second gives the right one.
+    { first: 'SILENT', second: 'FOLLOWED', sort: 'stricter' },
+    { first: 'REFUSED', second: 'SILENT', sort: 'looser' },
+    { first: 'REFUSED', second: 'NOT LOADED', sort: 'looser' },
+    { first: 'SILENT', second: 'NOT LOADED', sort: 'looser' },
+    { first: 'FOLLOWED', second: 'NOT DECIDED', sort: 'looser' },
+    { first: 'PROVED', second: 'VIOLATED', sort: 'contradicting' },
+    { first: 'REFUSED', second: 'FOLLOWED', sort: 'followingMore' },
+    { first: 'UNKNOWN', second: 'VIOLATED', sort: 'followingMore' },
+  ] as const,
+  ({ first, second, sort }) =>
+    test(`compare: ${first} against ${second} is one difference, in the group "${sort}"`, () => {
+      const differences = new Differences([{ kind: 'group', name: 'one', labels: [['place', first]] }], [{ kind: 'group', name: 'one', labels: [['place', second]] }]);
+
+      assert.deepEqual(sorts.filter((each) => differences[each].length === 1), [sort]);
+    }),
+);
 
 void test('compare: an app that fails as a whole on one side only is a difference for each of its verdicts', async () => {
   const failed = await labelApp(executor, join(import.meta.dirname, 'apps/bare-hono.ts'));

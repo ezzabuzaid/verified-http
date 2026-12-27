@@ -3,22 +3,47 @@ import type { Label, Labels, Part } from './labels.ts';
 /** A label, or that a front end gives none because the whole app failed. */
 type Given = Label | 'NO VERDICT';
 
-/**
- * How much a front end lets pass with each label, from the strictest to the loosest.
- * PROVED and VIOLATED let the same pass: both followed the handler, and they contradict each other.
- * SILENT is the loosest, because the front end followed the code and got it wrong without a word.
- */
-const LOOSENESS: Readonly<Record<Given, number>> = {
-  'NO VERDICT': 0,
-  'NOT LOADED': 0,
-  UNKNOWN: 1,
-  REFUSED: 1,
-  'NOT DECIDED': 2,
-  PROVED: 3,
-  VIOLATED: 3,
-  FOLLOWED: 3,
-  SILENT: 4,
+/** What a label says about the front end that gives it. */
+type Stance =
+  /** It gave a result. */
+  | 'followed'
+  /** It gave up with a reason. */
+  | 'gave up'
+  /** It gave nothing for the whole app. */
+  | 'nothing'
+  /** It got the code wrong without a word. */
+  | 'wrong'
+  /** It broke, or its result could not be judged. */
+  | 'broken';
+
+const STANCES: Readonly<Record<Given, Stance>> = {
+  PROVED: 'followed',
+  VIOLATED: 'followed',
+  FOLLOWED: 'followed',
+  UNKNOWN: 'gave up',
+  REFUSED: 'gave up',
+  'NO VERDICT': 'nothing',
+  SILENT: 'wrong',
+  'NOT LOADED': 'broken',
+  'NOT DECIDED': 'broken',
 };
+
+/**
+ * The groups of the differences.
+ * - stricter: the second gives up, or it is right where the first is SILENT.
+ * - looser: a fault of the second. It is SILENT or broken, or it gives a verdict where the first says that the whole app failed.
+ * - contradicting: both followed the code, to different verdicts.
+ * - following more: the first gave up. It is no fault in the census, because the judge itself checks each pair that is FOLLOWED.
+ */
+type Sort = 'stricter' | 'looser' | 'contradicting' | 'following more';
+
+/** The group of two labels that are not the same. */
+function sortOf(first: Stance, second: Stance): Sort {
+  if (second === 'wrong' || second === 'broken') return 'looser';
+  if (second !== 'followed' || first === 'wrong') return 'stricter';
+  if (first === 'followed') return 'contradicting';
+  return first === 'nothing' ? 'looser' : 'following more';
+}
 
 /** The two front ends say something else about the same place. */
 class Difference {
@@ -32,9 +57,8 @@ class Difference {
     this.#second = second;
   }
 
-  /** Below 0 when the second is stricter, above 0 when it is looser, and 0 when the two contradict. */
-  get direction(): number {
-    return Math.sign(LOOSENESS[this.#second] - LOOSENESS[this.#first]);
+  get sort(): Sort {
+    return sortOf(STANCES[this.#first], STANCES[this.#second]);
   }
 
   describe(): string {
@@ -74,24 +98,32 @@ export class Differences {
     return this.#differences.length === 0 ? 0 : 1;
   }
 
-  /** Where the second lets something pass that the first does not. */
+  get stricter(): readonly Difference[] {
+    return this.#ofSort('stricter');
+  }
+
   get looser(): readonly Difference[] {
-    return this.#inDirection(1);
+    return this.#ofSort('looser');
   }
 
   get contradicting(): readonly Difference[] {
-    return this.#inDirection(0);
+    return this.#ofSort('contradicting');
   }
 
-  #inDirection(direction: number): readonly Difference[] {
-    return this.#differences.filter((difference) => difference.direction === direction);
+  get followingMore(): readonly Difference[] {
+    return this.#ofSort('following more');
+  }
+
+  #ofSort(sort: Sort): readonly Difference[] {
+    return this.#differences.filter((difference) => difference.sort === sort);
   }
 
   describe(): string {
     const sorts = [
-      { title: 'the second is stricter', found: this.#inDirection(-1) },
+      { title: 'the second is stricter', found: this.stricter },
       { title: 'the second is looser', found: this.looser },
       { title: 'the two contradict', found: this.contradicting },
+      { title: 'the second follows more', found: this.followingMore },
     ];
     const listed = sorts.filter(({ found }) => found.length > 0).flatMap(({ title, found }) => [`${title}:`, ...found.map((difference) => `  ${difference.describe()}`)]);
     return [...listed, ...sorts.map(({ title, found }) => `${title}: ${found.length}`), ...this.#totals()].join('\n');

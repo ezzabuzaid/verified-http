@@ -37,6 +37,7 @@ void test.each(groups, async (group) => {
     assert.equal(differences, '', differences);
   });
 
+  // The interpreter may follow a pair that the executor refuses, because the judge checks the result of each pair that is FOLLOWED.
   await test(`census of the interpreter: it is never looser than the executor in the group "${group.name}", and never contradicts it`, async () => {
     const first = labelCensus(group.name, await group.census(executorCensus));
     const second = labelCensus(group.name, await group.census(interpreterCensus));

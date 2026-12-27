@@ -29,7 +29,44 @@ export interface Name extends Located {
   readonly name: string;
 }
 
-export type Expression = Literal | Name;
+export type ArithmeticOperator = '+' | '-' | '*' | '/' | '%';
+export type ComparisonOperator = '<' | '<=' | '>' | '>=';
+export type EqualityOperator = '===' | '!==' | '==' | '!=';
+export type BinaryOperator = ArithmeticOperator | ComparisonOperator | EqualityOperator;
+export type LogicalOperator = '&&' | '||' | '??';
+export type UnaryOperator = '-' | '+' | '!' | 'typeof' | 'void';
+
+/** `left operator right`, where both sides always run. */
+export interface Binary extends Located {
+  readonly kind: 'binary';
+  readonly operator: BinaryOperator;
+  readonly left: Expression;
+  readonly right: Expression;
+}
+
+/** `left operator right`, where the left side says whether the right side runs. */
+export interface Logical extends Located {
+  readonly kind: 'logical';
+  readonly operator: LogicalOperator;
+  readonly left: Expression;
+  readonly right: Expression;
+}
+
+export interface Unary extends Located {
+  readonly kind: 'unary';
+  readonly operator: UnaryOperator;
+  readonly operand: Expression;
+}
+
+/** `condition ? whenTrue : whenFalse`. */
+export interface Conditional extends Located {
+  readonly kind: 'conditional';
+  readonly condition: Expression;
+  readonly whenTrue: Expression;
+  readonly whenFalse: Expression;
+}
+
+export type Expression = Literal | Name | Binary | Logical | Unary | Conditional;
 
 export interface Variable extends Located {
   readonly name: string;
@@ -59,7 +96,17 @@ export interface ExpressionStatement extends Located {
   readonly expression: Expression;
 }
 
-export type Statement = Declaration | Return | Block | ExpressionStatement;
+/** A statement that can stand alone behind an `if`. A declaration there would belong to no block. */
+export type Branch = Exclude<Statement, Declaration>;
+
+export interface If extends Located {
+  readonly kind: 'if';
+  readonly condition: Expression;
+  readonly whenTrue: Branch;
+  readonly whenFalse: Branch | undefined;
+}
+
+export type Statement = Declaration | Return | Block | ExpressionStatement | If;
 
 export interface Parameter extends Located {
   readonly name: string;

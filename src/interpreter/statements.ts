@@ -2,6 +2,7 @@ import type { Completion } from './completion.ts';
 import { evaluate } from './expressions.ts';
 import { Scope } from './scope.ts';
 import type { FunctionTree, Statement } from './tree.ts';
+import { truth } from './values.ts';
 
 const NORMAL: Completion = { kind: 'normal' };
 
@@ -30,6 +31,10 @@ function execute(statement: Statement, scope: Scope): Completion {
     case 'expression statement':
       evaluate(statement.expression, scope);
       return NORMAL;
+    case 'if': {
+      const branch = truth(evaluate(statement.condition, scope), statement.line) ? statement.whenTrue : statement.whenFalse;
+      return branch ? execute(branch, scope) : NORMAL;
+    }
   }
 }
 

@@ -14,15 +14,15 @@ REFUSED     | decimal | switch (AA) { case v: return 'same'; default: return 'ot
 REFUSED     | text    | switch (AA) { case v: return 'same'; default: return 'other'; }
 REFUSED     | truth   | switch (AA) { case v: return 'same'; default: return 'other'; }
 REFUSED     | date    | switch (AA) { case v: return 'same'; default: return 'other'; }
-REFUSED     | integer | if (v) return 'yes'; return 'no';
-REFUSED     | decimal | if (v) return 'yes'; return 'no';
-REFUSED     | text    | if (v) return 'yes'; return 'no';
-REFUSED     | truth   | if (v) return 'yes'; return 'no';
-REFUSED     | date    | if (v) return 'yes'; return 'no';
-REFUSED     | integer | if (TEST(v)) return 'yes'; return 'no';
-REFUSED     | decimal | if (TEST(v)) return 'yes'; return 'no';
-REFUSED     | text    | if (TEST(v)) return 'yes'; return 'no';
-REFUSED     | truth   | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | integer | if (v) return 'yes'; return 'no';
+FOLLOWED    | decimal | if (v) return 'yes'; return 'no';
+FOLLOWED    | text    | if (v) return 'yes'; return 'no';
+FOLLOWED    | truth   | if (v) return 'yes'; return 'no';
+FOLLOWED    | date    | if (v) return 'yes'; return 'no';
+FOLLOWED    | integer | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | decimal | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | text    | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | truth   | if (TEST(v)) return 'yes'; return 'no';
 REFUSED     | date    | if (TEST(v)) return 'yes'; return 'no';
 REFUSED     | integer | if ([v]) return 'yes'; return 'no';
 REFUSED     | decimal | if ([v]) return 'yes'; return 'no';

@@ -60,11 +60,43 @@ void test('parts: a node whose parts are all taken is read', () => {
   assert.equal(operand, 'a');
 });
 
+void test.each(
+  [
+    { code: 'a + b;', kind: ts.SyntaxKind.BinaryExpression, parts: ['left', 'operatorToken', 'right'] },
+    { code: '!a;', kind: ts.SyntaxKind.PrefixUnaryExpression, parts: ['operator', 'operand'] },
+    { code: 'typeof a;', kind: ts.SyntaxKind.TypeOfExpression, parts: ['expression'] },
+    { code: 'void a;', kind: ts.SyntaxKind.VoidExpression, parts: ['expression'] },
+    { code: 'a ? b : c;', kind: ts.SyntaxKind.ConditionalExpression, parts: ['condition', 'questionToken', 'whenTrue', 'colonToken', 'whenFalse'] },
+    { code: 'if (a) b; else c;', kind: ts.SyntaxKind.IfStatement, parts: ['expression', 'thenStatement', 'elseStatement'] },
+  ],
+  ({ code, kind, parts }) =>
+    test(`parts: a reader that takes nothing of ${code} is refused with every part`, () => {
+      const file = new ParsedFile(code, 'orders.ts');
+      const node = firstNode(file, (each): each is ts.Node => each.kind === kind);
+
+      const read = (): number => readParts(node, file, () => 0);
+
+      const list = parts.map((part) => `the part "${part}"`).join(' and ');
+      assert.throws(read, new Refusal(`the interpreter does not read ${list} of ${ts.SyntaxKind[kind]} (orders.ts:1)`));
+    }),
+);
+
 // Each body has one thing that the reader does not know, on line 3.
 void test.each(
   [
-    { body: 'return v + 1;', what: 'BinaryExpression' },
-    { body: 'return -1;', what: 'PrefixUnaryExpression' },
+    ...['**', '&', '|', '^', '<<', '>>', '>>>', '=', '+=', '&&=', '||=', '??=', 'instanceof', 'in'].map((operator) => ({ body: `return v ${operator} 1;`, what: `the operator "${operator}"` })),
+    { body: 'return (v, 1);', what: 'the operator ","' },
+    { body: 'return ~v;', what: 'the operator "~"' },
+    { body: 'return ++v;', what: 'the operator "++"' },
+    { body: 'return --v;', what: 'the operator "--"' },
+    { body: 'return v++;', what: 'PostfixUnaryExpression' },
+    { body: 'return delete v.a;', what: 'DeleteExpression' },
+    { body: 'switch (v) {}', what: 'SwitchStatement' },
+    { body: 'while (v) {}', what: 'WhileStatement' },
+    // The reader reads each side, also the one that never runs.
+    { body: 'return false && v.a;', what: 'PropertyAccessExpression' },
+    { body: 'if (false) throw v;', what: 'ThrowStatement' },
+    { body: 'if (v) return 1; else throw v;', what: 'ThrowStatement' },
     { body: 'return v.a;', what: 'PropertyAccessExpression' },
     { body: 'return v();', what: 'CallExpression' },
     { body: 'return await v;', what: 'AwaitExpression' },
@@ -77,7 +109,6 @@ void test.each(
     { body: 'return /a/;', what: 'RegularExpressionLiteral' },
     { body: 'return this;', what: 'ThisKeyword' },
     { body: 'return () => 1;', what: 'ArrowFunction' },
-    { body: 'if (v) return 1;', what: 'IfStatement' },
     { body: 'throw v;', what: 'ThrowStatement' },
     { body: ';', what: 'EmptyStatement' },
     { body: 'function f() {}', what: 'FunctionDeclaration' },
@@ -117,6 +148,10 @@ void test.each(
     { source: 'export default async function handler() { let a = 1;\nlet a = 2; }', reason: 'the name "a" is declared twice in one block (orders.ts:2)' },
     { source: 'export default async function handler(a: any) {\nlet a = 2; }', reason: 'the name "a" is declared twice in one block (orders.ts:2)' },
     { source: 'export default async function handler(a: any,\na: any) {}', reason: 'the name "a" is declared twice in one block (orders.ts:2)' },
+    // JavaScript does not load the next ones, and the parser of TypeScript reports nothing.
+    { source: 'export default async function handler(v: any) {\nreturn v ?? 1 || 2; }', reason: '"??" stands beside "&&" or "||" without parentheses (orders.ts:2)' },
+    { source: 'export default async function handler(v: any) {\nreturn v && 1 ?? 2; }', reason: '"??" stands beside "&&" or "||" without parentheses (orders.ts:2)' },
+    { source: 'export default async function handler(v: any) {\nif (v) const a = 1; }', reason: 'a declaration stands behind an "if" without a block (orders.ts:2)' },
   ],
   ({ source, reason }) =>
     test(`reader: a file is refused: ${JSON.stringify(source)}`, () => {

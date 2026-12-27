@@ -4,13 +4,44 @@ import { refuse } from '../check/execution.ts';
 import { readParts } from './parts.ts';
 import type { Parts, Syntax } from './parts.ts';
 import { Line } from './tree.ts';
-import type { Block, Declaration, Expression, FunctionTree, Literal, Parameter, Statement, Variable } from './tree.ts';
+import type {
+  Binary, BinaryOperator, Block, Branch, Declaration, Expression, FunctionTree, Literal, Logical, LogicalOperator, Parameter, Statement, UnaryOperator, Variable,
+} from './tree.ts';
 
 const K = ts.SyntaxKind;
 
 /** The first name of each kind. TypeScript gives some kinds a second one, such as `FirstStatement` for `VariableStatement`. */
 const KIND_NAMES = new Map<ts.SyntaxKind, string>();
 for (const [name, kind] of Object.entries(K)) if (typeof kind === 'number' && !KIND_NAMES.has(kind)) KIND_NAMES.set(kind, name);
+
+/** The operators that the interpreter has a meaning for. The reader refuses every other one by its sign. */
+const BINARY_OPERATORS: ReadonlyMap<ts.SyntaxKind, BinaryOperator> = new Map<ts.SyntaxKind, BinaryOperator>([
+  [K.PlusToken, '+'],
+  [K.MinusToken, '-'],
+  [K.AsteriskToken, '*'],
+  [K.SlashToken, '/'],
+  [K.PercentToken, '%'],
+  [K.LessThanToken, '<'],
+  [K.LessThanEqualsToken, '<='],
+  [K.GreaterThanToken, '>'],
+  [K.GreaterThanEqualsToken, '>='],
+  [K.EqualsEqualsEqualsToken, '==='],
+  [K.ExclamationEqualsEqualsToken, '!=='],
+  [K.EqualsEqualsToken, '=='],
+  [K.ExclamationEqualsToken, '!='],
+]);
+
+const LOGICAL_OPERATORS: ReadonlyMap<ts.SyntaxKind, LogicalOperator> = new Map<ts.SyntaxKind, LogicalOperator>([
+  [K.AmpersandAmpersandToken, '&&'],
+  [K.BarBarToken, '||'],
+  [K.QuestionQuestionToken, '??'],
+]);
+
+const PREFIX_OPERATORS: ReadonlyMap<ts.SyntaxKind, UnaryOperator> = new Map<ts.SyntaxKind, UnaryOperator>([
+  [K.MinusToken, '-'],
+  [K.PlusToken, '+'],
+  [K.ExclamationToken, '!'],
+]);
 
 /** Flags that say only which grammar the parser was in when it met the node. */
 const GRAMMAR_FLAGS =
@@ -146,7 +177,21 @@ class Reader {
       });
     }
     if (ts.isExpressionStatement(statement)) return this.#parts(statement, (parts) => ({ kind: 'expression statement', expression: this.#expression(parts.take('expression')), line }));
+    if (ts.isIfStatement(statement)) {
+      return this.#parts(statement, (parts) => {
+        const condition = this.#expression(parts.take('expression'));
+        const whenTrue = this.#branch(parts.take('thenStatement'));
+        const otherwise = parts.take('elseStatement');
+        return { kind: 'if', condition, whenTrue, whenFalse: otherwise && this.#branch(otherwise), line };
+      });
+    }
     return this.#unknown(statement);
+  }
+
+  #branch(statement: ts.Statement): Branch {
+    const branch = this.#statement(statement);
+    // JavaScript does not load such a file, and the parser of TypeScript does not say so.
+    return branch.kind === 'declaration' ? refuse(`a declaration stands behind an "if" without a block${branch.line.describe()}`) : branch;
   }
 
   #declaration(list: ts.VariableDeclarationList): Declaration {
@@ -175,10 +220,60 @@ class Reader {
     // TypeScript writes the text of a number as JavaScript prints the number: `0x10` has the text `16`.
     if (ts.isNumericLiteral(expression)) return this.#parts(expression, (parts) => ({ kind: 'literal', value: Number(parts.take('text')), line }));
     if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) return this.#parts(expression, (parts) => ({ kind: 'literal', value: parts.take('text'), line }));
+    if (ts.isBinaryExpression(expression)) return this.#binary(expression);
+    if (ts.isPrefixUnaryExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        const sign = parts.take('operator');
+        const operator = PREFIX_OPERATORS.get(sign) ?? this.#unknownOperator(sign, expression);
+        return { kind: 'unary', operator, operand: this.#expression(parts.take('operand')), line };
+      });
+    }
+    if (ts.isTypeOfExpression(expression)) return this.#parts(expression, (parts) => ({ kind: 'unary', operator: 'typeof', operand: this.#expression(parts.take('expression')), line }));
+    if (ts.isVoidExpression(expression)) return this.#parts(expression, (parts) => ({ kind: 'unary', operator: 'void', operand: this.#expression(parts.take('expression')), line }));
+    if (ts.isConditionalExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        this.#token(parts.take('questionToken'));
+        this.#token(parts.take('colonToken'));
+        const condition = this.#expression(parts.take('condition'));
+        const whenTrue = this.#expression(parts.take('whenTrue'));
+        const whenFalse = this.#expression(parts.take('whenFalse'));
+        return { kind: 'conditional', condition, whenTrue, whenFalse, line };
+      });
+    }
     if (expression.kind === K.TrueKeyword) return this.#keyword(expression, true);
     if (expression.kind === K.FalseKeyword) return this.#keyword(expression, false);
     if (expression.kind === K.NullKeyword) return this.#keyword(expression, null);
     return this.#unknown(expression);
+  }
+
+  #binary(expression: ts.BinaryExpression): Binary | Logical {
+    const line = this.#file.lineOf(expression);
+    return this.#parts(expression, (parts) => {
+      const token = this.#token(parts.take('operatorToken'));
+      const left = parts.take('left');
+      const right = parts.take('right');
+      const logical = LOGICAL_OPERATORS.get(token);
+      if (logical) {
+        // JavaScript does not load such a file, and the parser of TypeScript does not say so.
+        const isMixed = [left, right].some((side) => {
+          const inner = ts.isBinaryExpression(side) ? LOGICAL_OPERATORS.get(side.operatorToken.kind) : undefined;
+          return inner !== undefined && (inner === '??') !== (logical === '??');
+        });
+        if (isMixed) return refuse(`"??" stands beside "&&" or "||" without parentheses${line.describe()}`);
+        return { kind: 'logical', operator: logical, left: this.#expression(left), right: this.#expression(right), line };
+      }
+      const operator = BINARY_OPERATORS.get(token) ?? this.#unknownOperator(token, expression);
+      return { kind: 'binary', operator, left: this.#expression(left), right: this.#expression(right), line };
+    });
+  }
+
+  /** A sign such as `+` or `?`. It is a node with no part to take. */
+  #token<Kind extends ts.SyntaxKind>(token: ts.Token<Kind>): Kind {
+    return this.#parts(token, () => token.kind);
+  }
+
+  #unknownOperator(operator: ts.SyntaxKind, node: ts.Node): never {
+    return refuse(`the interpreter does not read the operator "${ts.tokenToString(operator) ?? K[operator]}"${this.#describeLine(node)}`);
   }
 
   /** A literal that is a word of the language. It has no part to take. */

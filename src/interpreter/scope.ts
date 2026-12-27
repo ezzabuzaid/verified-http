@@ -14,6 +14,11 @@ export class Cell {
     this.#content = { value };
   }
 
+  /** Whether the declaration ran, so that a read gives a value. */
+  get isReady(): boolean {
+    return this.#content !== undefined;
+  }
+
   /** A read before the declaration ran is an error of the app, with the words of JavaScript. */
   read(): unknown {
     if (!this.#content) throw new Thrown(new ReferenceError(`Cannot access '${this.#name}' before initialization`));
