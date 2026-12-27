@@ -20,6 +20,9 @@ void test.each(
     { code: 'a target on null', body: "const o: any = null; const log: any[] = []; try { o.a += log.push('ran'); } catch (error: any) { return [error.message, log]; }" },
     { code: 'a frozen target', body: 'const o: any = Object.freeze({ a: 1 }); try { o.a += 1; } catch (error: any) { return [error.message, o]; }' },
     { code: 'a target in parentheses and with a type', body: 'let calls = 0; const o: any = { a: 1 }; const f = () => { calls += 1; return o; }; (f().a as any) += 1; f().a! -= 5; let x: any = 1; (x as any) *= 3; return [calls, o, x];' },
+    { code: 'a pattern with default values and a rest', body: 'let a = 0; let rest: any; const o: any = {}; const f = (x: any) => { [a = 5, o.b = (a = 9), { [`k${(a += 1)}`]: o.c, ...rest }] = x; return [a, rest]; }; return [f([1, undefined, { k10: 2, d: 3 }]), f([undefined, 1, {}]), o];' },
+    { code: 'a loop that writes to an outer place', body: 'let last = 0; const o: any = {}; const f = () => { for (last of [1, 2]); for (o.a of [3, 4]); for (o.k in { p: 1 }); }; f(); return [last, o];' },
+    { code: 'the result of a delete, of a step and of an assignment', body: 'let n = 1; let g: any; const o: any = { a: 1 }; const f = () => [delete o.a, n++, ++n, (g = () => 1).name, (n = 7), o]; return f();' },
     { code: 'a private member', body: 'let calls = 0; class A { #n = 1; self() { calls += 1; return this; } up() { this.self().#n += 2; return this.#n; } } return [new A().up(), calls];' },
     { code: 'a member of super', body: "let calls = 0; const key = () => { calls += 1; return 'v'; }; class A { w = 0; get v() { return 1; } set v(x) { this.w += x; } } class B extends A { up() { super.v += 5; (super[key() as 'v'] as any) += 10; return this.w; } } return [new B().up(), calls];" },
 

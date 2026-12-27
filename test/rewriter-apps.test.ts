@@ -130,19 +130,126 @@ void test.each(
     }),
 );
 
-// A database without rows never runs the filter, so PROVED is wrong. The replay breaks both.
-void test.each([{ path: '/no-and' }, { path: '/helper' }], ({ path }) =>
-  test(`a filter that writes in another way is not PROVED: ${path}`, { todo: '#11514' }, async () => {
-    const check = new AppCheck(join(import.meta.dirname, 'apps/filter-effects.ts'), 1);
+// A database without rows never runs the filter, so PROVED is wrong. The replay breaks each route.
+void test.each(
+  [
+    { path: '/no-and', line: 48 },
+    { path: '/helper', line: 58 },
+    { path: '/next-line', line: 69 },
+  ],
+  ({ path, line }) =>
+    test(`a filter that writes in another way is refused with the variable and its line: ${path}`, async () => {
+      const check = new AppCheck(join(import.meta.dirname, 'apps/filter-effects.ts'), 1);
 
-    const result = await check.check();
+      const result = await check.check();
 
-    assert.ok(!(result instanceof InterruptedCheck));
-    const labels = result.routes.find((route) => route.path === path)?.findings.map((finding) => finding.label);
-    assert.equal(labels?.length, 1);
-    assert.notEqual(labels[0], 'PROVED');
-  }),
+      assert.ok(!(result instanceof InterruptedCheck));
+      const verdicts = result.routes.find((route) => route.path === path)?.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label));
+      assert.deepEqual(verdicts, [`UNKNOWN: a filter must only compute, because the check runs it once for all rows, but it changes the variable "seen" (filter-effects.ts:${line})`]);
+    }),
 );
+
+void test.each(
+  [
+    { path: '/bug/counter', write: 'changes the variable "rows"' },
+    { path: '/bug/step', write: 'changes the variable "rows"' },
+    { path: '/bug/logical', write: 'changes the variable "seen"' },
+    { path: '/bug/pattern', write: 'changes the variable "seen"' },
+    { path: '/bug/pattern-with-a-default', write: 'changes the variable "seen"' },
+    { path: '/bug/loop-variable', write: 'changes the variable "seen"' },
+    { path: '/bug/loop-key', write: 'changes the variable "seen"' },
+    { path: '/bug/property', write: 'changes the property "seen"' },
+    { path: '/bug/element', write: 'changes an element of an object' },
+    { path: '/bug/delete', write: 'deletes the property "door"' },
+    { path: '/bug/helper', write: 'changes the variable "seen"' },
+    { path: '/bug/caught', write: 'changes the variable "seen"' },
+    { path: '/bug/getter', write: 'changes the property "passed"' },
+    { path: '/bug/class-field', write: 'changes the variable "seen"' },
+    { path: '/bug/where', write: 'changes the variable "seen"' },
+    { path: '/bug/worker', write: 'changes the variable "seen"' },
+    { path: '/bug/insert', write: 'changes the table "tasks"' },
+    { path: '/bug/update', write: 'changes the table "tasks"' },
+    { path: '/bug/table-delete', write: 'changes the table "tasks"' },
+    { path: '/bug/update-in-a-loop', write: 'changes the table "tasks"' },
+  ],
+  ({ path, write }) =>
+    test(`a filter that ${write} is refused: ${path}`, async () => {
+      const check = new AppCheck(join(import.meta.dirname, 'apps/filter-writes.ts'), 1);
+
+      const result = await check.check();
+
+      assert.ok(!(result instanceof InterruptedCheck));
+      const verdicts = result.routes.find((route) => route.path === path)?.findings.map((finding) => (finding.label === 'UNKNOWN' ? finding.reason.replace(/:\d+\)$/, ')') : finding.label));
+      assert.deepEqual(verdicts, [`a filter must only compute, because the check runs it once for all rows, but it ${write} (filter-writes.ts)`]);
+    }),
+);
+
+void test('a filter that changes only its own variables is followed, and a write outside every filter changes no verdict', async () => {
+  const check = new AppCheck(join(import.meta.dirname, 'apps/filter-writes.ts'), 1);
+
+  const result = await check.check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  const verdicts = result.routes.filter((route) => route.path.startsWith('/right/')).map((route) => [route.path, route.paths, ...route.findings.map((finding) => finding.label)]);
+  assert.deepEqual(verdicts, [
+    ['/right/local', 2, 'PROVED'],
+    ['/right/local-that-changes', 2, 'PROVED'],
+    ['/right/pure-helper', 2, 'PROVED'],
+    ['/right/handler', 2, 'PROVED'],
+    ['/right/handler-bug', 2, 'VIOLATED'],
+  ]);
+});
+
+// The rewriter sees no write here: a native function changes the list.
+void test('a filter that adds to a list with push is not PROVED', { todo: '#11514' }, async () => {
+  const check = new AppCheck(join(import.meta.dirname, 'apps/filter-writes.ts'), 1);
+
+  const result = await check.check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  const labels = result.routes.find((route) => route.path === '/bug/push')?.findings.map((finding) => finding.label);
+  assert.equal(labels?.length, 1);
+  assert.notEqual(labels[0], 'PROVED');
+});
+
+void test.each(
+  [
+    { invariant: 'writes a counter in every', write: 'changes the variable "rows"' },
+    { invariant: 'writes a counter in some', write: 'changes the variable "rows"' },
+    { invariant: 'writes a counter outside every', write: 'changes the variable "rows"' },
+    { invariant: 'writes a property', write: 'changes the property "seen"' },
+    { invariant: 'writes a delete', write: 'deletes the property "door"' },
+    { invariant: 'writes in a helper', write: 'changes the variable "rows"' },
+    { invariant: 'writes in a getter', write: 'changes the property "passed"' },
+  ],
+  ({ invariant, write }) =>
+    test(`an invariant that ${write} is refused: ${invariant}`, async () => {
+      const check = new AppCheck(join(import.meta.dirname, 'apps/invariant-writes.ts'), 1);
+
+      const result = await check.check();
+
+      assert.ok(!(result instanceof InterruptedCheck));
+      const verdicts = result.routes.map((route) => {
+        const finding = route.findings.find((each) => each.invariant === invariant);
+        return finding?.label === 'UNKNOWN' ? finding.reason.replace(/:\d+\)$/, ')') : finding?.label;
+      });
+      const reason = `an invariant must only compute, because the check runs it once for all rows, but it ${write} (invariant-writes.ts)`;
+      assert.deepEqual(verdicts, [reason, reason]);
+    }),
+);
+
+void test('an invariant that changes only its own variables is followed, beside invariants that are refused', async () => {
+  const check = new AppCheck(join(import.meta.dirname, 'apps/invariant-writes.ts'), 1);
+
+  const result = await check.check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  const labels = result.routes.map((route) => route.findings.filter(({ invariant }) => invariant.startsWith('has ')).map((finding) => finding.label));
+  assert.deepEqual(labels, [
+    ['PROVED', 'PROVED'],
+    ['PROVED', 'PROVED'],
+  ]);
+});
 
 void test('an invariant with a write behind || is UNKNOWN', async () => {
   const check = new AppCheck(join(import.meta.dirname, 'apps/invariant-effect.ts'), 1);

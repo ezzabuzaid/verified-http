@@ -1,4 +1,4 @@
-import { refuse } from '../../check/execution.ts';
+import { executions, refuse } from '../../check/execution.ts';
 import type { TableSchema } from '../../schema/database-schema.ts';
 import type { IntTerm, Smt, Term } from '../../smt/smt.ts';
 import { assertUsable, describe, impersonate } from '../../symbolic/symbolic.ts';
@@ -37,6 +37,7 @@ export class SymbolicTable implements Table<AnyRow> {
   }
 
   async insert(values: Values): Promise<AnyRow> {
+    this.#writes();
     const open = this.#outsideLoop('insert()');
     const state = open.state(this.#name);
     const id = this.#smt.int(this.#smt.fresh(`new ${this.#name} id`));
@@ -47,6 +48,7 @@ export class SymbolicTable implements Table<AnyRow> {
   }
 
   async update(id: number, changes: Values): Promise<boolean> {
+    this.#writes();
     const open = this.#open('update()');
     if (open.activeSweep) {
       open.activeSweep.write(this.#name, id, changes);
@@ -59,6 +61,7 @@ export class SymbolicTable implements Table<AnyRow> {
   }
 
   async delete(id: number): Promise<boolean> {
+    this.#writes();
     const open = this.#outsideLoop('delete()');
     const term = this.#id(id);
     if (!this.#present(open, term)) return false;
@@ -94,6 +97,11 @@ export class SymbolicTable implements Table<AnyRow> {
     const chosen = this.#group(open, group);
     const count = chosen ? state.groupCount(chosen.by)?.at(chosen.key) : state.count;
     return this.#exact(open, count ?? refuse('no count for this group'), 'the number of rows');
+  }
+
+  /** A filter and an invariant may not write to a table. */
+  #writes(): void {
+    executions.write(`changes the table "${this.#name}"`);
   }
 
   #open(operation: string): OpenDatabase {

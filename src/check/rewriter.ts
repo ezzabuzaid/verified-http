@@ -65,6 +65,44 @@ function writtenBy(node: ts.Node): ts.Expression | undefined {
   return isStep ? node.operand : undefined;
 }
 
+/** What a loop such as `for (seen of list)` writes to in each turn. A loop that declares its own variable has no such target. */
+function loopTarget(node: ts.Node): ts.Expression | undefined {
+  if (!ts.isForOfStatement(node) && !ts.isForInStatement(node)) return undefined;
+  return ts.isVariableDeclarationList(node.initializer) ? undefined : node.initializer;
+}
+
+/** Whether an expression stands where an assignment writes, also inside a pattern such as `[a, { b: c }] = …`. */
+function isTarget(node: ts.Node): boolean {
+  const { parent } = node;
+  if (ts.isBinaryExpression(parent)) return parent.left === node && parent.operatorToken.kind === K.EqualsToken;
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === node;
+  if (ts.isPropertyAssignment(parent)) return parent.initializer === node && isTarget(parent);
+  const isPart =
+    ts.isArrayLiteralExpression(parent) || ts.isObjectLiteralExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) ||
+    ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent) || ts.isTypeAssertionExpression(parent);
+  return isPart && isTarget(parent);
+}
+
+/** Each variable, property and element that the target of an assignment names. A pattern can name many, each with a default value. */
+function placesOf(target: ts.Expression): ts.Expression[] {
+  const node = bare(target);
+  if (ts.isOmittedExpression(node)) return [];
+  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(placesOf);
+  if (ts.isSpreadElement(node)) return placesOf(node.expression);
+  if (ts.isBinaryExpression(node)) return placesOf(node.left);
+  if (!ts.isObjectLiteralExpression(node)) return [node];
+  return node.properties.flatMap((property) => {
+    if (ts.isShorthandPropertyAssignment(property)) return [property.name];
+    if (ts.isPropertyAssignment(property)) return placesOf(property.initializer);
+    return ts.isSpreadAssignment(property) ? placesOf(property.expression) : [];
+  });
+}
+
+/** The nearest function around a node. The value of a class field and a static block run as functions of their own. A node of the module itself has none. */
+function functionAround(node: ts.Node): ts.Node | undefined {
+  return ts.findAncestor(node.parent, (each) => ts.isFunctionLike(each) || ts.isPropertyDeclaration(each) || ts.isClassStaticBlockDeclaration(each));
+}
+
 /** Whether a write stands in an expression. A function in it counts too, because the expression can call it. */
 function writes(node: ts.Node): boolean {
   return writtenBy(node) !== undefined || ts.isDeleteExpression(node) || (ts.forEachChild(node, writes) ?? false);
@@ -119,6 +157,15 @@ class Names {
   isGlobal(name: ts.Identifier): boolean {
     return (this.#checker.getSymbolAtLocation(name)?.declarations ?? []).every(isOnlyType);
   }
+
+  /** Whether the function that uses a name declares the variable itself. Such a variable is new in each call. */
+  isLocal(name: ts.Identifier): boolean {
+    // In `{ a } = …` the name stands for a property too, and TypeScript gives the property first.
+    const symbol = ts.isShorthandPropertyAssignment(name.parent) ? this.#checker.getShorthandAssignmentValueSymbol(name.parent) : this.#checker.getSymbolAtLocation(name);
+    const declarations = symbol?.declarations ?? [];
+    const own = functionAround(name);
+    return declarations.length > 0 && declarations.every((declaration) => !isOnlyType(declaration) && functionAround(declaration) === own);
+  }
 }
 
 /** Rewrites one file. It keeps the parameters of the functions around the current node. */
@@ -152,8 +199,40 @@ class FileRewrite {
     if (ts.isFunctionLike(original)) this.#parameters.push(original.parameters.flatMap((parameter) => boundNames(parameter.name)));
     const node = ts.visitEachChild(original, this.visit, this.#context);
     if (ts.isFunctionLike(original)) this.#parameters.pop();
-    return this.#counted(original, this.#rewritten(original, node));
+    return this.#counted(original, this.#announced(original, this.#rewritten(original, node)));
   };
+
+  /**
+   * Says a write before it happens: `seen = true` becomes `($.writes('changes the variable "seen"'), seen = true)`.
+   * A loop such as `for (seen of list)` writes too, and there the call stands in front of the list.
+   */
+  #announced(original: ts.Node, node: ts.Node): ts.Node {
+    const f = this.#factory;
+    const write = this.#outerWrite(original);
+    if (write === undefined) return node;
+    // The call has the place of the write in the source map, so a reason can name the line.
+    const call = ts.setSourceMapRange(this.#call('writes', [f.createStringLiteral(write)]), original);
+    const announcing = (expression: ts.Expression): ts.Expression => f.createParenthesizedExpression(f.createComma(call, expression));
+    if (ts.isForOfStatement(node)) return f.updateForOfStatement(node, node.awaitModifier, node.initializer, announcing(node.expression), node.statement);
+    if (ts.isForInStatement(node)) return f.updateForInStatement(node, node.initializer, announcing(node.expression), node.statement);
+    return ts.isExpression(node) ? announcing(node) : node;
+  }
+
+  /** What a node writes that can outlive the function around it. A variable that this function declares itself does not count. Every object counts, because another function can hold it. */
+  #outerWrite(node: ts.Node): string | undefined {
+    if (ts.isDeleteExpression(node)) return `deletes ${this.#place(bare(node.expression))}`;
+    const target = loopTarget(node) ?? writtenBy(node);
+    // The `=` of a default value inside a pattern is no assignment of its own. The pattern around it names its place.
+    if (!target || (ts.isBinaryExpression(node) && isTarget(node))) return undefined;
+    const outer = placesOf(target).find((place) => !ts.isIdentifier(place) || !this.#names.isLocal(place));
+    return outer && `changes ${this.#place(outer)}`;
+  }
+
+  /** A variable, a property or an element, as a reason names it. */
+  #place(target: ts.Expression): string {
+    if (ts.isIdentifier(target)) return `the variable "${target.text}"`;
+    return ts.isPropertyAccessExpression(target) ? `the property "${target.name.text}"` : 'an element of an object';
+  }
 
   /**
    * Counts the entry of each function at the start of its body.

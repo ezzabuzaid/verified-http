@@ -315,6 +315,11 @@ export class Execution implements Owner {
     return this.#lost?.reason;
   }
 
+  /** Whether a filter runs now. */
+  get isInFilter(): boolean {
+    return this.#run.isOneCondition;
+  }
+
   get path(): readonly BoolTerm[] {
     return this.#run.path;
   }
@@ -452,6 +457,20 @@ export class Executions {
     const owner = this.#owner();
     if (owner instanceof Execution) this.current()?.open(use);
     else if (owner instanceof AppModule) this.refuse(`code that belongs to no run of a handler used ${use}`);
+  }
+
+  /**
+   * The current code is about to write. JavaScript runs a filter and a condition of an invariant once for each row, and never on an empty table.
+   * The check runs them once, so what they write says nothing about a real request, and they may only compute. Every other code may write.
+   * @param write what the code does, such as `changes the variable "seen"`. The reason names it.
+   */
+  write(write: string): void {
+    const owner = this.#owner();
+    const isInFilter = owner instanceof Execution && owner.isInFilter;
+    if (!isInFilter && !(owner instanceof InvariantEvaluation)) return;
+    const code = isInFilter ? 'a filter' : 'an invariant';
+    const place = this.#app?.place() ?? '';
+    this.refuse(`${code} must only compute, because the check runs it once for all rows, but it ${write}${place}`);
   }
 
   /** Stops at code that the checker cannot follow. It never guesses. */

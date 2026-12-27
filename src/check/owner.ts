@@ -30,7 +30,7 @@ export class AppModule implements Owner {
   }
 
   abandon(reason: string): void {
-    this.#failure ??= `code of the app that belongs to no route met something that the checker cannot follow, and any route can depend on it: ${reason}${this.#place()}`;
+    this.#failure ??= `code of the app that belongs to no route met something that the checker cannot follow, and any route can depend on it: ${reason}${this.place()}`;
   }
 
   /** Handling an error is normal code here. When this code works for a run, the run hears of the error, not the module. */
@@ -47,8 +47,8 @@ export class AppModule implements Owner {
     return this.#failure;
   }
 
-  /** The line of the app that runs now. */
-  #place(): string {
+  /** The line of the app that runs now, as the end of a reason. */
+  place(): string {
     const site = getCallSites(200, { sourceMap: true }).find(({ scriptName }) => scriptName.startsWith(this.#folder) && !scriptName.includes('/node_modules/'));
     return site ? ` (${site.scriptName.slice(this.#folder.length)}:${site.lineNumber})` : '';
   }

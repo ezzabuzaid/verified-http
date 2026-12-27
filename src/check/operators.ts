@@ -180,6 +180,11 @@ export class Operators {
     return value;
   }
 
+  /** Stands in front of each write that can outlive its function: `seen = true` is `($.writes('changes the variable "seen"'), seen = true)`. */
+  writes(write: string): void {
+    this.#executions.write(write);
+  }
+
   /** The condition of an `if`, a `? :` or a loop. */
   branch(condition: unknown): boolean {
     this.#usable(condition);

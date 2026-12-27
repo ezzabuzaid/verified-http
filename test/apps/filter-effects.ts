@@ -63,6 +63,15 @@ app.post('/helper', input(Body), async (c) => {
   return c.json({}, 200);
 });
 
+app.post('/next-line', input(Body), async (c) => {
+  let seen = false;
+  const note = (): boolean =>
+    seen = true;
+  await c.env.tasks.some((row) => note() && row.done > 0);
+  if (!seen) await c.env.tasks.insert({ total: 0, done: 1 });
+  return c.json({}, 200);
+});
+
 app.post('/pure-helper', input(Body), async (c) => {
   const isBig = (size: number): boolean => size > 5;
   await c.env.tasks.some((row) => row.done > 0 && isBig(row.done));
