@@ -1,5 +1,5 @@
 import type { Kind } from './kinds.ts';
-import { StillWorld } from './worlds.ts';
+import { TravellingWorld } from './worlds.ts';
 import type { World } from './worlds.ts';
 
 /**
@@ -16,8 +16,11 @@ export interface Snippet {
   world(): World;
 }
 
-/** What a snippet has around it when its body is all that matters. */
-export const bare = { setup: '', files: {}, world: (): World => new StillWorld() };
+/**
+ * What a snippet has around it when its body is all that matters.
+ * The text of a date depends on the time zone, and more than fifty snippets make such a text. So no snippet runs in the time zone of the machine.
+ */
+export const bare = { setup: '', files: {}, world: (): World => new TravellingWorld() };
 
 export function snippets(kinds: readonly Kind[], bodies: readonly string[]): Snippet[] {
   return bodies.map((body) => ({ ...bare, kinds, body }));

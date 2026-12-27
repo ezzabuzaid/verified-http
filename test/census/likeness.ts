@@ -1,14 +1,21 @@
-import type { BoolTerm, Smt } from '../../src/smt/smt.ts';
+import type { BoolTerm, FloatTerm, Smt } from '../../src/smt/smt.ts';
 import { asSymbolic } from '../../src/symbolic/symbolic.ts';
 import type { Symbolic } from '../../src/symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../../src/symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../../src/symbolic/symbolic-date.ts';
+import { SymbolicFloat } from '../../src/symbolic/symbolic-float.ts';
 import { SymbolicInteger } from '../../src/symbolic/symbolic-integer.ts';
 import { SymbolicString } from '../../src/symbolic/symbolic-string.ts';
+
+/** NaN is equal to nothing, itself too, so it has a question of its own. */
+function isDecimal(smt: Smt, term: FloatTerm, plain: number): BoolTerm {
+  return Number.isNaN(plain) ? term.isNaN() : smt.floatEqual(term, smt.floatValue(plain));
+}
 
 /** The statement that a symbolic value is one plain value. Gives nothing when it can never be: a whole number is never a text. */
 export function isExactly(smt: Smt, symbolic: Symbolic, plain: unknown): BoolTerm | undefined {
   if (symbolic instanceof SymbolicInteger) return typeof plain === 'number' && Number.isSafeInteger(plain) ? smt.equal(symbolic.term, smt.intValue(plain)) : undefined;
+  if (symbolic instanceof SymbolicFloat) return typeof plain === 'number' ? isDecimal(smt, symbolic.term, plain) : undefined;
   if (symbolic instanceof SymbolicString) return typeof plain === 'string' ? smt.equal(symbolic.term, smt.stringValue(plain)) : undefined;
   if (symbolic instanceof SymbolicBoolean) return typeof plain === 'boolean' ? smt.equal(symbolic.term, smt.truth(plain)) : undefined;
   if (symbolic instanceof SymbolicDate) return plain instanceof Date ? smt.equal(symbolic.term, smt.intValue(plain.getTime())) : undefined;

@@ -162,12 +162,13 @@ app.post('/behind-performance-now', input(Body), async (c) => {
   return c.json({}, 200);
 });
 
+// The parameter gets a plain value. A symbolic value could refuse a read, and that would end the route while the name still hides the checker.
 app.post('/behind-dollar-parameter', input(Body), async (c) => {
-  const { id, amount } = c.req.valid('json');
+  const { id } = c.req.valid('json');
   const task = await c.env.tasks.get(id);
   if (!task) return c.json({}, 404);
   const isThree = ($: number): boolean => $ === 3;
-  if (!isThree(amount)) return c.json({}, 200);
+  if (!isThree(3)) return c.json({}, 200);
   await c.env.tasks.update(id, { done: task.total + 1 });
   return c.json({}, 200);
 });

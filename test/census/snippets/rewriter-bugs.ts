@@ -11,8 +11,9 @@ export const rewriterBugs: readonly Snippet[] = [
   ]),
 
   // Calls to app functions
-  // A parameter of the app has the name `$`.
+  // A parameter of the app has the name `$`. The second call gives it a plain value: a symbolic value can refuse the read of `.op`, and then the name still hides the checker.
   ...snippets(everyKind, [
     'const f = ($: any) => $ === AA; return f(v);',
+    'const f = ($: any) => $ === AA; return f(AA);',
   ]),
 ];

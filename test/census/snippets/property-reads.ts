@@ -1,4 +1,4 @@
-import { date, everyKind, integer, text } from '../kinds.ts';
+import { date, decimal, everyKind, integer, text } from '../kinds.ts';
 import { snippets } from '../snippet.ts';
 import type { Snippet } from '../snippet.ts';
 
@@ -76,7 +76,7 @@ export const propertyReads: readonly Snippet[] = [
     'return v.isPrototypeOf({});',
     'return v.toString() === String(AA);',
   ]),
-  ...snippets([integer], [
+  ...snippets([integer, decimal], [
     'return v.toFixed(2);',
     'return v.toPrecision(3);',
     'return v.toExponential();',

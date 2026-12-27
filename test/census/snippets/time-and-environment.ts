@@ -1,7 +1,7 @@
 import { integer } from '../kinds.ts';
 import { bare, snippets } from '../snippet.ts';
 import type { Snippet } from '../snippet.ts';
-import { MovingWorld, TravellingWorld } from '../worlds.ts';
+import { MovingWorld } from '../worlds.ts';
 
 /** The clock, randomness, and what the machine and the process say. */
 export const timeAndEnvironment: readonly Snippet[] = [
@@ -68,7 +68,7 @@ export const timeAndEnvironment: readonly Snippet[] = [
     "return Promise.race([new Promise((r) => AbortSignal.timeout(5).addEventListener('abort', () => r('late'))), 'early']);",
   ]).map((snippet) => ({ ...snippet, world: () => new MovingWorld(50) })),
   // Static import of a Node.js module.
-  { ...bare, kinds: [integer], setup: "import { uptime } from 'node:os';", body: 'return uptime();' },
+  { ...bare, kinds: [integer], setup: "import { uptime } from 'node:os';", world: () => new MovingWorld(1_100), body: 'return uptime();' },
   // Re-export in another rewritten file.
   { ...bare, kinds: [integer], setup: "import { uptime } from './other.ts';", files: { 'other.ts': "export { uptime } from 'node:os';" }, world: () => new MovingWorld(1_100), body: 'return uptime();' },
   ...snippets([integer], [
@@ -78,10 +78,10 @@ export const timeAndEnvironment: readonly Snippet[] = [
     "return new Date('2026-12-27T00:00:00Z').getTime();",
     "return new Date('2026-12-27').getTime();",
   ]),
-  // The time zone of the machine.
+  // The time zone of the machine, which is another one at each request.
   ...snippets([integer], [
     'return Intl.DateTimeFormat().resolvedOptions().timeZone;',
     'return new Date(2026, 0, 1).getTime();',
     "return new Date('2026-12-27T00:00').getTime();",
-  ]).map((snippet) => ({ ...snippet, world: () => new TravellingWorld() })),
+  ]),
 ];

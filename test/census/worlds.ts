@@ -6,15 +6,9 @@ export interface World extends Disposable {
   enter(request: number): Promise<void>;
 }
 
-/** Nothing around the handler changes. */
-export class StillWorld implements World {
-  async enter(): Promise<void> {}
-
-  [Symbol.dispose](): void {}
-}
-
 /** Between the check run and the plain runs the clock moves on. An environment variable and a global change with each request. */
 export class MovingWorld implements World {
+  readonly #variable = process.env['CENSUS'];
   readonly #milliseconds: number;
 
   /** @param milliseconds how far the clock moves: more than one step of the clock that the snippet reads */
@@ -29,12 +23,13 @@ export class MovingWorld implements World {
   }
 
   [Symbol.dispose](): void {
-    delete process.env['CENSUS'];
+    if (this.#variable === undefined) delete process.env['CENSUS'];
+    else process.env['CENSUS'] = this.#variable;
     Reflect.deleteProperty(globalThis, 'census');
   }
 }
 
-/** The machine is in another time zone at each request. */
+/** The machine is in another time zone at each request, and never in UTC: there a local hour is the same as an hour in UTC. */
 export class TravellingWorld implements World {
   readonly #home = process.env['TZ'];
 

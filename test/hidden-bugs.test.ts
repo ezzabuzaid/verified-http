@@ -16,32 +16,35 @@ void test('hidden bugs: the bug with nothing before it is found', async () => {
 });
 
 // Each route has the same bug, so PROVED is wrong. Today the checker says PROVED for all fifteen.
+// UNKNOWN is right only when its reason names the construct: a time limit or a refusal of something else says nothing about it.
 void test.each(
   [
-    { construct: 'a method of a text', path: '/behind-text-method' },
-    { construct: 'a method of a number', path: '/behind-number-method' },
-    { construct: 'the spread of a text', path: '/behind-spread-text' },
-    { construct: 'structuredClone', path: '/behind-structured-clone' },
-    { construct: 'filter', path: '/behind-filter' },
-    { construct: 'some', path: '/behind-some' },
-    { construct: '||=', path: '/behind-or-assign' },
-    { construct: 'Number.isInteger', path: '/behind-is-integer' },
-    { construct: 'toString', path: '/behind-to-string' },
-    { construct: 'the spread of an object', path: '/behind-object-spread' },
-    { construct: 'instanceof', path: '/behind-instanceof' },
-    { construct: 'a zod schema in the handler', path: '/behind-zod' },
-    { construct: 'another name for Date', path: '/behind-date-alias' },
-    { construct: 'performance.now', path: '/behind-performance-now' },
-    { construct: 'a parameter with the name $', path: '/behind-dollar-parameter' },
+    { construct: 'a method of a text', path: '/behind-text-method', named: /toUpperCase/ },
+    { construct: 'a method of a number', path: '/behind-number-method', named: /toFixed/ },
+    { construct: 'the spread of a text', path: '/behind-spread-text', named: /spread|\.\.\./i },
+    { construct: 'structuredClone', path: '/behind-structured-clone', named: /structuredClone/ },
+    // The checker says "a filter must be …" about a filter of the store, and "some row" about a table.
+    { construct: 'filter', path: '/behind-filter', named: /(?<!\ba )\bfilter\b/ },
+    { construct: 'some', path: '/behind-some', named: /\bsome\b(?! row)/ },
+    { construct: '||=', path: '/behind-or-assign', named: /\|\|/ },
+    { construct: 'Number.isInteger', path: '/behind-is-integer', named: /isInteger/ },
+    { construct: 'toString', path: '/behind-to-string', named: /toString/ },
+    { construct: 'the spread of an object', path: '/behind-object-spread', named: /spread|\.\.\./i },
+    { construct: 'instanceof', path: '/behind-instanceof', named: /instanceof/ },
+    { construct: 'a zod schema in the handler', path: '/behind-zod', named: /safeParse|\bzod\b/ },
+    { construct: 'another name for Date', path: '/behind-date-alias', named: /\bDate\b/ },
+    { construct: 'performance.now', path: '/behind-performance-now', named: /performance/ },
+    // "$.op is not a function" is the fault itself, not a refusal that names the parameter.
+    { construct: 'a parameter with the name $', path: '/behind-dollar-parameter', named: /\$(?!\.)/ },
   ],
-  ({ construct, path }) =>
-    test(`hidden bugs: the bug behind ${construct} is not called PROVED`, { todo: '#11514' }, async () => {
+  ({ construct, path, named }) =>
+    test(`hidden bugs: the bug behind ${construct} is found, or the refusal names it`, { todo: '#11514' }, async () => {
       const check = new AppCheck(file, 2);
 
       const result = await check.check();
 
-      const labels = result.routes.find((route) => route.path === path)?.findings.map((finding) => finding.label);
-      assert.equal(labels?.length, 1);
-      assert.notEqual(labels[0], 'PROVED');
+      const verdicts = result.routes.find((route) => route.path === path)?.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label));
+      assert.equal(verdicts?.length, 1);
+      assert.match(verdicts[0] ?? '', new RegExp(`^VIOLATED$|^UNKNOWN: .*(${named.source})`, named.flags));
     }),
 );
