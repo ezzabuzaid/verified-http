@@ -1,0 +1,46 @@
+import { Deadline } from '../../src/host/deadline.ts';
+import { startSmt } from '../../src/smt/smt.ts';
+import { Judge, NotLoaded, Silent } from './judge.ts';
+import type { Outcome } from './judge.ts';
+import type { Kind } from './kinds.ts';
+import { describeSnippet } from './snippet.ts';
+import type { Snippet } from './snippet.ts';
+import { SnippetLoader } from './snippet-loader.ts';
+
+interface Entry {
+  readonly snippet: Snippet;
+  readonly kind: Kind;
+  readonly outcome: Outcome;
+}
+
+/** What the checker does with each snippet of a group, for each kind of value. */
+export class Census {
+  readonly #entries: readonly Entry[];
+
+  constructor(entries: readonly Entry[]) {
+    this.#entries = entries;
+  }
+
+  /** The entries that must not exist: a SILENT one, and code that the rewrite broke, about which nothing is known. */
+  get wrong(): readonly Entry[] {
+    return this.#entries.filter(({ outcome }) => outcome instanceof Silent || outcome instanceof NotLoaded);
+  }
+
+  describe(): string {
+    const all = new Set(this.#entries.map((entry) => entry.snippet));
+    const wrong = new Set(this.wrong.map((entry) => entry.snippet));
+    const count = `${wrong.size} of ${all.size} constructs are wrong, in ${this.wrong.length} of ${this.#entries.length} pairs of a construct and a kind of value.`;
+    return [count, ...this.wrong.map(({ snippet, kind, outcome }) => `${kind.name}: ${describeSnippet(snippet, kind)}\n    ${outcome.describe()}`)].join('\n');
+  }
+}
+
+/** Runs each snippet with each of its kinds, one after the other: some snippets change globals of the process. */
+export async function takeCensus(snippets: readonly Snippet[]): Promise<Census> {
+  using loader = new SnippetLoader();
+  const judge = new Judge(await startSmt(), loader, new Deadline(5_000));
+  const entries: Entry[] = [];
+  for (const snippet of snippets) {
+    for (const kind of snippet.kinds) entries.push({ snippet, kind, outcome: await judge.judge(snippet, kind) });
+  }
+  return new Census(entries);
+}
