@@ -31,7 +31,7 @@ void test('judge: it does not read `.then` of a result, so a checker that refuse
   using loader = new SnippetLoader();
   const judge = new Judge(await startSmt(), loader, new Deadline(5_000));
   // The checker refuses a whole number plus a text. Here only a read of `.then` reaches that.
-  const body = "return Object.defineProperty(new Set([1]), 'then', { get: () => v + 'x' });";
+  const body = "class E extends Error { get then() { return v + 'x'; } } return new E('off');";
 
   const outcome = await judge.judge({ ...bare, kinds: [integer], body }, integer);
 
@@ -83,12 +83,12 @@ void test('judge: an input that breaks an obligation does not excuse a wrong res
 });
 
 void test('judge: a response is compared by what a client sees of it', async () => {
-  using loader = new ModelLoader("return c.text('wrong');");
+  using loader = new ModelLoader('return c.json(2);');
   const judge = new Judge(await startSmt(), loader, new Deadline(5_000));
 
-  const outcome = await judge.judge({ ...bare, kinds: [integer], body: "return c.text('right');" }, integer);
+  const outcome = await judge.judge({ ...bare, kinds: [integer], body: 'return c.json(1);' }, integer);
 
-  assert.equal(outcome.describe(), "SILENT: request 1, v=0, w=1: JavaScript [ 200, 'right', null, null ]; checker [ 200, 'wrong', null, null ]");
+  assert.equal(outcome.describe(), "SILENT: request 1, v=0, w=1: JavaScript [ 200, '1', null, null ]; checker [ 200, '2', null, null ]");
 });
 
 // Each line has a construct, a model of it that is wrong, and the plain input that tells. Without that input the model looks right.

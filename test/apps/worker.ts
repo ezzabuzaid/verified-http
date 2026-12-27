@@ -21,19 +21,21 @@ interface Job {
 }
 
 function startWorker(work: (job: Job) => void): (amount: number) => Promise<Job> {
-  const jobs: Job[] = [];
+  let jobs: readonly Job[] = [];
   let wake = Promise.withResolvers<void>();
   const step = async (): Promise<void> => {
     await wake.promise;
     wake = Promise.withResolvers<void>();
-    jobs.splice(0).forEach(work);
+    const taken = jobs;
+    jobs = [];
+    taken.forEach(work);
     return step();
   };
   void step();
   return async (amount) => {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const job: Job = { amount, stop: false, end: resolve, fail: reject };
-    jobs.push(job);
+    jobs = [...jobs, job];
     wake.resolve();
     await promise;
     return job;

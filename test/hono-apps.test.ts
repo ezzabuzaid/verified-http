@@ -10,21 +10,21 @@ void test('an error in an app that the file makes itself is seen, however the ap
   const result = await check.check();
 
   assert.ok(!(result instanceof InterruptedCheck));
-  const verdicts = result.routes.map((route) => [route.path, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? finding.reason.replace(/^.*(?=\()/, 'UNKNOWN ') : finding.label))]);
-  const unknown = 'UNKNOWN (TypeError: status.trim is not a function)';
+  const verdicts = result.routes.map((route) => [route.path, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? finding.reason.replace(/^.*?(?=\()/, 'UNKNOWN ') : finding.label))]);
+  const unknown = "UNKNOWN (TypeError: Cannot read properties of undefined (reading 'toFixed'))";
   assert.deepEqual(verdicts, [
     ['/tasks', 'PROVED'],
-    ['/bracket/trims', unknown],
-    ['/taken/trims', unknown],
-    ['/based/trims', unknown],
-    ['/subclass/trims', unknown],
-    ['/fetched/trims', unknown],
+    ['/bracket/uses-what-the-checker-lacks', unknown],
+    ['/taken/uses-what-the-checker-lacks', unknown],
+    ['/based/uses-what-the-checker-lacks', unknown],
+    ['/subclass/uses-what-the-checker-lacks', unknown],
+    ['/fetched/uses-what-the-checker-lacks', unknown],
     ['/fetched/throws', 'PROVED'],
     ['/fetched/answers', 'VIOLATED'],
-    ['/based-fetched/trims', unknown],
+    ['/based-fetched/uses-what-the-checker-lacks', unknown],
     ['/mounted/*', 'PROVED'],
-    ['/mounted/trims', unknown],
-    ['/factory/trims', unknown],
+    ['/mounted/uses-what-the-checker-lacks', unknown],
+    ['/factory/uses-what-the-checker-lacks', unknown],
     ['/above/below/throws', 'VIOLATED'],
     ['/above/below-based/throws', 'VIOLATED'],
   ]);

@@ -1,7 +1,7 @@
 import { executions, refuse } from '../../check/execution.ts';
 import type { TableSchema } from '../../schema/database-schema.ts';
 import type { IntTerm, Smt, Term } from '../../smt/smt.ts';
-import { assertUsable, describe, impersonate } from '../../symbolic/symbolic.ts';
+import { assertUsable, describe, impersonate, symbolicRecord } from '../../symbolic/symbolic.ts';
 import { conditionTerm, SymbolicBoolean } from '../../symbolic/symbolic-boolean.ts';
 import { SymbolicInteger } from '../../symbolic/symbolic-integer.ts';
 import { StoreRejection } from '../table.ts';
@@ -116,8 +116,8 @@ export class SymbolicTable implements Table<AnyRow> {
 
   #row(open: OpenDatabase, id: IntTerm): AnyRow {
     const state = open.state(this.#name);
-    const columns = this.#schema.names().map((column) => [column, this.#schema.kind(column).symbolic(this.#smt, state.column(column).at(id), undefined)]);
-    return impersonate<AnyRow>({ ...Object.fromEntries(columns), id: new SymbolicInteger(this.#smt, id, undefined) });
+    const columns = this.#schema.names().map((column) => [column, this.#schema.kind(column).symbolic(this.#smt, state.column(column).at(id), undefined)] as const);
+    return symbolicRecord<AnyRow>([...columns, ['id', new SymbolicInteger(this.#smt, id, undefined)]]);
   }
 
   /** The terms of the values to write. A real store rejects a value outside its column, so both cases are followed. */

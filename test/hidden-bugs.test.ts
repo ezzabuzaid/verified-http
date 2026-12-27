@@ -33,6 +33,15 @@ void test.each(
   [
     { construct: 'a method of a text', path: '/behind-text-method', named: /toUpperCase/ },
     { construct: 'a method of a number', path: '/behind-number-method', named: /toFixed/ },
+    { construct: 'structuredClone', path: '/behind-structured-clone', named: /structuredClone/ },
+    // The checker says "a filter must be …" about a filter of the store, and "some row" about a table.
+    { construct: 'filter', path: '/behind-filter', named: /(?<!\ba )\bfilter\b/ },
+    { construct: 'some', path: '/behind-some', named: /\bsome\b(?! row)/ },
+    { construct: 'Number.isInteger', path: '/behind-is-integer', named: /isInteger/ },
+    { construct: 'toString', path: '/behind-to-string', named: /toString/ },
+    { construct: 'a zod schema in the handler', path: '/behind-zod', named: /safeParse|\bzod\b/ },
+    { construct: 'another name for Date', path: '/behind-date-alias', named: /\bDate\b/ },
+    { construct: 'performance.now', path: '/behind-performance-now', named: /performance/ },
   ],
   ({ construct, path, named }) =>
     test(`hidden bugs: the bug behind ${construct} is found, or the refusal names it`, async () => {
@@ -51,18 +60,9 @@ void test.each(
 void test.each(
   [
     { construct: 'the spread of a text', path: '/behind-spread-text', named: /spread|\.\.\./i },
-    { construct: 'structuredClone', path: '/behind-structured-clone', named: /structuredClone/ },
-    // The checker says "a filter must be …" about a filter of the store, and "some row" about a table.
-    { construct: 'filter', path: '/behind-filter', named: /(?<!\ba )\bfilter\b/ },
-    { construct: 'some', path: '/behind-some', named: /\bsome\b(?! row)/ },
     { construct: '||=', path: '/behind-or-assign', named: /\|\|/ },
-    { construct: 'Number.isInteger', path: '/behind-is-integer', named: /isInteger/ },
-    { construct: 'toString', path: '/behind-to-string', named: /toString/ },
     { construct: 'the spread of an object', path: '/behind-object-spread', named: /spread|\.\.\./i },
     { construct: 'instanceof', path: '/behind-instanceof', named: /instanceof/ },
-    { construct: 'a zod schema in the handler', path: '/behind-zod', named: /safeParse|\bzod\b/ },
-    { construct: 'another name for Date', path: '/behind-date-alias', named: /\bDate\b/ },
-    { construct: 'performance.now', path: '/behind-performance-now', named: /performance/ },
   ],
   ({ construct, path, named }) =>
     test(`hidden bugs: the bug behind ${construct} is found, or the refusal names it`, { todo: '#11514' }, async () => {

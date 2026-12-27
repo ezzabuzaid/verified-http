@@ -2,7 +2,7 @@ import { refuse } from '../../check/execution.ts';
 import type { DatabaseSchema, TableSchema } from '../../schema/database-schema.ts';
 import type { BoolTerm, IntTerm, Smt } from '../../smt/smt.ts';
 import { columnForm } from '../../symbolic/linear-form.ts';
-import { describe, impersonate } from '../../symbolic/symbolic.ts';
+import { describe, impersonate, symbolicRecord } from '../../symbolic/symbolic.ts';
 import { conditionTerm, SymbolicBoolean } from '../../symbolic/symbolic-boolean.ts';
 import { SymbolicInteger } from '../../symbolic/symbolic-integer.ts';
 import type { AnyRow, TableView } from '../table.ts';
@@ -30,9 +30,9 @@ class TableReader {
   row(id: IntTerm, rowName: string): AnyRow {
     const columns = this.#schema.names().map((column) => {
       const kind = this.#schema.kind(column);
-      return [column, kind.symbolic(this.smt, this.state.column(column).at(id), undefined, kind.summable ? columnForm(rowName, column) : undefined)];
+      return [column, kind.symbolic(this.smt, this.state.column(column).at(id), undefined, kind.summable ? columnForm(rowName, column) : undefined)] as const;
     });
-    return impersonate<AnyRow>({ ...Object.fromEntries(columns), id: new SymbolicInteger(this.smt, id, undefined) });
+    return symbolicRecord<AnyRow>([...columns, ['id', new SymbolicInteger(this.smt, id, undefined)]]);
   }
 
   has(id: number): boolean {
@@ -189,6 +189,9 @@ class RefutedTableView implements TableView<AnyRow> {
     return this.#reader.count(group);
   }
 }
+
+/** The classes of all views that an invariant can get in a proof. */
+export const tableViews = [QuantifiedTableView, AssumedTableView, RefutedTableView] as const;
 
 /**
  * The invariants said about named rows only, without "for all ids".

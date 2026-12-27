@@ -18,12 +18,14 @@ const settings = (() => {
 })();
 export const secret = process.env['SECRET'];
 
-const jobs: { readonly end: () => void }[] = [];
+let jobs: readonly { readonly end: () => void }[] = [];
 let wake = Promise.withResolvers<void>();
 const step = async (): Promise<void> => {
   await wake.promise;
   wake = Promise.withResolvers<void>();
-  for (const { end } of jobs.splice(0)) {
+  const taken = jobs;
+  jobs = [];
+  for (const { end } of taken) {
     // Promise jobs only, and more of them than the check needs to go on after an answer.
     for (let turn = 0; turn < 50; turn += 1) await null;
     try {
@@ -46,7 +48,7 @@ app.post('/notes', async (c) => {
 app.post('/notes/with-a-mail', async (c) => {
   await c.env.notes.insert({ size: settings.size });
   const { promise, resolve } = Promise.withResolvers<void>();
-  jobs.push({ end: resolve });
+  jobs = [...jobs, { end: resolve }];
   wake.resolve();
   await promise;
   return c.json({}, 201);
@@ -54,7 +56,7 @@ app.post('/notes/with-a-mail', async (c) => {
 
 // The same, and this handler does not wait. So the worker is still busy when the last request has its answer.
 app.post('/notes/with-a-late-mail', async (c) => {
-  jobs.push({ end: () => undefined });
+  jobs = [...jobs, { end: () => undefined }];
   wake.resolve();
   return c.json({}, 200);
 });

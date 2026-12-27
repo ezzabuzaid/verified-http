@@ -50,6 +50,22 @@ export function impersonate<Concrete>(symbolic: unknown): Concrete {
   return symbolic as Concrete;
 }
 
+const symbolicRecords = new WeakSet<object>();
+
+/**
+ * The object of the checker for a row of a table or for the body of a request. Each of its values is right, but its names are not known:
+ * a real body can leave an optional field out, and a real row can have its names in another order.
+ */
+export function symbolicRecord<Concrete>(entries: Iterable<readonly [string, unknown]>): Concrete {
+  const record = Object.fromEntries(entries);
+  symbolicRecords.add(record);
+  return impersonate<Concrete>(record);
+}
+
+export function isSymbolicRecord(value: object): boolean {
+  return symbolicRecords.has(value);
+}
+
 export function describe(value: unknown): string {
   const symbolic = asSymbolic(value);
   if (symbolic) return symbolic.constructor.name;

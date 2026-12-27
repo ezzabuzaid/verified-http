@@ -1,14 +1,17 @@
 import { HonoBase } from 'hono/hono-base';
+import { checkSessionOf } from '../app/check-session.ts';
 import { executions } from './execution.ts';
 import type { Executions } from './execution.ts';
+import { handlerCalls } from './handler-calls.ts';
 import { requestGuard } from './request-guard.ts';
+import { workingFunctions } from './working-functions.ts';
 
 type ErrorHandler = (...parts: unknown[]) => unknown;
 
 /**
  * Sees each error that ends a handler of a Hono app. Hono gives such an error only to the error handler of the app, which answers it as it likes.
  * So each app that the code makes is watched: its error handler tells the checker first, also the one that Hono itself gives to a new app.
- * It also runs each handler of these apps in a call of the request guard, and remembers which entries of `app.routes` are middleware.
+ * It also runs each handler of these apps in a call of its own, and remembers which entries of `app.routes` are middleware.
  */
 export class HonoApps {
   readonly #executions: Executions;
@@ -48,13 +51,17 @@ export class HonoApps {
     const { route, basePath, fetch, use } = app;
     const seen: ErrorHandler = (error, ...rest) => {
       this.#executions.failed(error);
-      return requestGuard.call(() => handler(error, ...rest));
+      return this.#handle(() => handler(error, ...rest));
     };
+    const answer = (request: unknown, env: unknown, ...rest: unknown[]): unknown => {
+      // Without the session, `input()` would take the empty body of the stand-in for the body of a client.
+      if (this.#executions.isInRun && !checkSessionOf(env)) this.#executions.refuse('a request is given to a Hono app without the whole of c.env, so the checker cannot give it a body');
+      return requestGuard.passOn(request, (real) => Reflect.apply(fetch, app, [real, env, ...rest]));
+    };
+    workingFunctions.handOut(answer);
     this.#watchRouter(app.router);
     Object.defineProperties(app, {
-      fetch: {
-        value: (request: unknown, ...rest: unknown[]) => requestGuard.passOn(request, (real) => Reflect.apply(fetch, app, [real, ...rest])),
-      },
+      fetch: { value: answer },
       use: {
         value: (...parts: unknown[]) => {
           const before = app.routes.length;
@@ -101,14 +108,26 @@ export class HonoApps {
     });
   }
 
-  /** Each handler that Hono adds to the router runs in a call of its own, so the guard of the request knows whether code of the app runs in it. */
+  /** Runs a handler, and tells the run when it answered. */
+  #handle(work: () => unknown): unknown {
+    const run = this.#executions.current();
+    return handlerCalls.handle(work, () => run?.answered());
+  }
+
+  /**
+   * Each handler that Hono adds to the router runs in a call of its own, so the guard of the request knows whether code of the app runs in it, and late work is known.
+   * Hono calls a handler with the context and with a new `next`.
+   */
   #watchRouter(router: HonoBase['router']): void {
     if (this.#routers.has(router)) return;
     this.#routers.add(router);
     const { add } = router;
     Object.defineProperty(router, 'add', {
       value: (method: string, path: string, [handler, entry]: [(...parts: unknown[]) => unknown, unknown]) => {
-        const called = (...parts: unknown[]): unknown => requestGuard.call(() => handler(...parts));
+        const called = (context: unknown, next: unknown): unknown => {
+          workingFunctions.handOut(next);
+          return this.#handle(() => handler(context, next));
+        };
         Reflect.apply(add, router, [method, path, [called, entry]]);
       },
     });

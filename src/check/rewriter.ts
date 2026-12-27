@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { appCode } from './app-code.ts';
 
 const K = ts.SyntaxKind;
 const OPERATORS = new Map<ts.SyntaxKind, string>([
@@ -11,12 +12,11 @@ const COMPARISONS = new Set<ts.SyntaxKind>([
   K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken,
 ]);
 const COMPOUND = new Map<ts.SyntaxKind, string>([[K.PlusEqualsToken, '+'], [K.MinusEqualsToken, '-'], [K.AsteriskEqualsToken, '*'], [K.SlashEqualsToken, '/']]);
-/** Globals that reach outside the store. A handler that uses one cannot be followed. */
+/**
+ * Globals that reach outside the store. A handler that uses one cannot be followed.
+ * The guard of calls does not make this list needless: it judges neither a read such as `process.env`, nor the load of the module, nor the replay, which must not send a real request to the network.
+ */
 const OUTSIDE = new Set(['fetch', 'process', 'globalThis', 'require', 'eval', 'Function', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'crypto', 'navigator', 'WebSocket', 'XMLHttpRequest']);
-/** Globals that only compute. The body of a loop over rows may call them. */
-const PURE = new Set(['Date', 'Math', 'Number', 'String', 'Boolean']);
-/** The error classes of JavaScript that make an error without `new` too. */
-const ERRORS = new Set(['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError', 'AggregateError']);
 /** Modules that an app may import. Any other import becomes a stand-in that ends the run when it is used. */
 const ALLOWED_IMPORT = /^(\.|hono$|hono\/|zod$|zod\/)/;
 
@@ -52,10 +52,47 @@ function usesArguments(node: ts.Node): boolean {
   return (ts.isIdentifier(node) && node.text === 'arguments') || (ts.forEachChild(node, usesArguments) ?? false);
 }
 
+/** Whether a node is only parentheses or a type around an expression. */
+function isWrapper(node: ts.Node): node is ts.ParenthesizedExpression | ts.NonNullExpression | ts.AsExpression | ts.SatisfiesExpression | ts.TypeAssertion {
+  return ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node);
+}
+
 /** An expression without the parentheses and the types around it. */
 function bare(expression: ts.Expression): ts.Expression {
-  const isWrapped = ts.isParenthesizedExpression(expression) || ts.isNonNullExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isTypeAssertionExpression(expression);
-  return isWrapped ? bare(expression.expression) : expression;
+  return isWrapper(expression) ? bare(expression.expression) : expression;
+}
+
+/** An expression with all the parentheses and the types around it. */
+function outermost(expression: ts.Node): ts.Node {
+  return isWrapper(expression.parent) ? outermost(expression.parent) : expression;
+}
+
+type Member = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+
+function isMember(node: ts.Node): node is Member {
+  return ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+}
+
+/** Whether a link of an optional chain is a call. A call inside a key or an argument is no link. */
+function chainCalls(node: ts.Expression): boolean {
+  if (ts.isNonNullExpression(node)) return chainCalls(node.expression);
+  return ts.isOptionalChain(node) && (ts.isCallExpression(node) || (isMember(node) && chainCalls(node.expression)));
+}
+
+/** The function of a call as the user wrote it, without the types: `(a as any).b` is `a.b`. JavaScript names it so too, in `a.b is not a function`. */
+function calleeText(callee: ts.Expression): string {
+  const node = bare(callee);
+  const dot = ts.isOptionalChain(node) && !ts.isNonNullExpression(node) && node.questionDotToken ? '?.' : '';
+  if (ts.isPropertyAccessExpression(node)) return `${calleeText(node.expression)}${dot || '.'}${node.name.text}`;
+  if (ts.isElementAccessExpression(node)) return `${calleeText(node.expression)}${dot}[${node.argumentExpression.getText()}]`;
+  if (ts.isCallExpression(node)) return `${calleeText(node.expression)}${dot}(${node.arguments.map((each) => each.getText()).join(', ')})`;
+  return ts.isIdentifier(node) ? node.text : callee.getText();
+}
+
+/** Code on one line. Of long code the start and the end stay, because the end has the name of the function. */
+function shortened(code: string): string {
+  const line = code.replace(/\s+/g, ' ');
+  return line.length <= 80 ? line : `${line.slice(0, 30)} … ${line.slice(-45)}`;
 }
 
 /** What an assignment, a `++` or a `--` writes to. */
@@ -77,9 +114,7 @@ function isTarget(node: ts.Node): boolean {
   if (ts.isBinaryExpression(parent)) return parent.left === node && parent.operatorToken.kind === K.EqualsToken;
   if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === node;
   if (ts.isPropertyAssignment(parent)) return parent.initializer === node && isTarget(parent);
-  const isPart =
-    ts.isArrayLiteralExpression(parent) || ts.isObjectLiteralExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) ||
-    ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent) || ts.isTypeAssertionExpression(parent);
+  const isPart = ts.isArrayLiteralExpression(parent) || ts.isObjectLiteralExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || isWrapper(parent);
   return isPart && isTarget(parent);
 }
 
@@ -98,9 +133,40 @@ function placesOf(target: ts.Expression): ts.Expression[] {
   });
 }
 
+function isDerived(node: ts.ClassLikeDeclaration): boolean {
+  return node.heritageClauses?.some((clause) => clause.token === K.ExtendsKeyword) ?? false;
+}
+
 /** The nearest function around a node. The value of a class field and a static block run as functions of their own. A node of the module itself has none. */
 function functionAround(node: ts.Node): ts.Node | undefined {
   return ts.findAncestor(node.parent, (each) => ts.isFunctionLike(each) || ts.isPropertyDeclaration(each) || ts.isClassStaticBlockDeclaration(each));
+}
+
+/** Whether a property or an element is what an assignment, a step, a `delete` or a loop writes, also inside a pattern, in parentheses or with a type. */
+function isWritten(member: ts.Node): boolean {
+  const whole = outermost(member);
+  return isTarget(whole) || writtenBy(whole.parent) === whole || ts.isDeleteExpression(whole.parent);
+}
+
+/** The places that are new in each turn of a loop: the code around a variable that decides how often the variable is made. */
+type Scope = ts.SignatureDeclaration | ts.PropertyDeclaration | ts.ClassStaticBlockDeclaration | ts.ForOfStatement;
+
+/**
+ * The nearest function, or body of a `for…of` loop, around a node. The list that a loop reads is not in its body.
+ * @param isInTurn whether a body of a loop counts. A `var` belongs to the function, so all turns share it.
+ */
+function scopeOf(node: ts.Node, isInTurn: boolean): Scope | undefined {
+  for (let child = node, { parent } = node; parent; child = parent, { parent } = parent) {
+    if (ts.isFunctionLike(parent) || ts.isPropertyDeclaration(parent) || ts.isClassStaticBlockDeclaration(parent)) return parent;
+    if (isInTurn && ts.isForOfStatement(parent) && child !== parent.expression) return parent;
+  }
+  return undefined;
+}
+
+/** The statements of a scope, where a name that stands at their start can be read. An arrow function such as `(a) => a` has none. */
+function bodyOf(scope: Scope): ts.Node | undefined {
+  if (ts.isForOfStatement(scope)) return scope.statement;
+  return ts.isFunctionLike(scope) && 'body' in scope && scope.body && ts.isBlock(scope.body) ? scope.body : undefined;
 }
 
 /** Whether a write stands in an expression. A function in it counts too, because the expression can call it. */
@@ -158,24 +224,45 @@ class Names {
     return (this.#checker.getSymbolAtLocation(name)?.declarations ?? []).every(isOnlyType);
   }
 
+  /** The package that a name is imported from. A file of the app is no package. */
+  packageOf(name: ts.Identifier): string | undefined {
+    const [declaration] = this.#checker.getSymbolAtLocation(name)?.declarations ?? [];
+    const from = declaration && ts.findAncestor(declaration, ts.isImportDeclaration)?.moduleSpecifier;
+    return from && ts.isStringLiteral(from) && !from.text.startsWith('.') ? from.text : undefined;
+  }
+
   /** Whether the function that uses a name declares the variable itself. Such a variable is new in each call. */
   isLocal(name: ts.Identifier): boolean {
-    // In `{ a } = …` the name stands for a property too, and TypeScript gives the property first.
-    const symbol = ts.isShorthandPropertyAssignment(name.parent) ? this.#checker.getShorthandAssignmentValueSymbol(name.parent) : this.#checker.getSymbolAtLocation(name);
-    const declarations = symbol?.declarations ?? [];
+    const declarations = this.#declarationsOf(name);
     const own = functionAround(name);
     return declarations.length > 0 && declarations.every((declaration) => !isOnlyType(declaration) && functionAround(declaration) === own);
   }
+
+  /** The scope that makes a variable: a function for each call, and the body of a `for…of` loop for each turn. A variable of the file and a global have none. */
+  scopeOf(name: ts.Identifier): Scope | undefined {
+    const scopes = this.#declarationsOf(name).map((declaration) => {
+      const isVar = (ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) && (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped) === 0;
+      return scopeOf(declaration, !isVar);
+    });
+    return scopes.every((scope) => scope === scopes[0]) ? scopes[0] : undefined;
+  }
+
+  #declarationsOf(name: ts.Identifier): readonly ts.Declaration[] {
+    // In `{ a } = …` the name stands for a property too, and TypeScript gives the property first.
+    const symbol = ts.isShorthandPropertyAssignment(name.parent) ? this.#checker.getShorthandAssignmentValueSymbol(name.parent) : this.#checker.getSymbolAtLocation(name);
+    return symbol?.declarations ?? [];
+  }
 }
 
-/** Rewrites one file. It keeps the parameters of the functions around the current node. */
+/** Rewrites one file. */
 class FileRewrite {
   readonly #context: ts.TransformationContext;
   readonly #factory: ts.NodeFactory;
   readonly #names: Names;
   /** The name of the checker's object in this file. The printer writes a name that the file has nowhere, so no code of the app can hide it. */
   readonly #operators: ts.Identifier;
-  readonly #parameters: string[][] = [];
+  /** The name that holds the turn of a loop over rows, for the statements of each scope that need one. */
+  readonly #turns = new Map<ts.Node, ts.Identifier>();
 
   constructor(context: ts.TransformationContext, names: Names) {
     this.#context = context;
@@ -196,9 +283,7 @@ class FileRewrite {
   readonly visit = (original: ts.Node): ts.VisitResult<ts.Node> => {
     if (ts.isImportDeclaration(original)) return this.#import(original);
     if (ts.isIdentifier(original)) return this.#identifier(original);
-    if (ts.isFunctionLike(original)) this.#parameters.push(original.parameters.flatMap((parameter) => boundNames(parameter.name)));
-    const node = ts.visitEachChild(original, this.visit, this.#context);
-    if (ts.isFunctionLike(original)) this.#parameters.pop();
+    const node = this.#calling(original) ?? ts.visitEachChild(original, this.visit, this.#context);
     return this.#counted(original, this.#announced(original, this.#rewritten(original, node)));
   };
 
@@ -209,10 +294,11 @@ class FileRewrite {
   #announced(original: ts.Node, node: ts.Node): ts.Node {
     const f = this.#factory;
     const write = this.#outerWrite(original);
-    if (write === undefined) return node;
-    // The call has the place of the write in the source map, so a reason can name the line.
-    const call = ts.setSourceMapRange(this.#call('writes', [f.createStringLiteral(write)]), original);
-    const announcing = (expression: ts.Expression): ts.Expression => f.createParenthesizedExpression(f.createComma(call, expression));
+    const calls = [...(write === undefined ? [] : [this.#call('writes', [f.createStringLiteral(write)])]), ...this.#outerChanges(original)];
+    if (calls.length === 0) return node;
+    // Each call has the place of the write in the source map, so a reason can name the line.
+    const announcing = (expression: ts.Expression): ts.Expression =>
+      f.createParenthesizedExpression([...calls.map((call) => ts.setSourceMapRange(call, original)), expression].reduce((before, next) => f.createComma(before, next)));
     if (ts.isForOfStatement(node)) return f.updateForOfStatement(node, node.awaitModifier, node.initializer, announcing(node.expression), node.statement);
     if (ts.isForInStatement(node)) return f.updateForInStatement(node, node.initializer, announcing(node.expression), node.statement);
     return ts.isExpression(node) ? announcing(node) : node;
@@ -226,6 +312,73 @@ class FileRewrite {
     if (!target || (ts.isBinaryExpression(node) && isTarget(node))) return undefined;
     const outer = placesOf(target).find((place) => !ts.isIdentifier(place) || !this.#names.isLocal(place));
     return outer && `changes ${this.#place(outer)}`;
+  }
+
+  /**
+   * Says each change of a node that a loop over rows can make to something older than its turn: `$.changes('changes the variable "count"', turn)`.
+   * A variable that is made as often as the write runs says nothing. The object of a property is asked where it stands: `#changedObject`.
+   */
+  #outerChanges(node: ts.Node): ts.CallExpression[] {
+    const f = this.#factory;
+    if (ts.isDeleteExpression(node)) {
+      const place = bare(node.expression);
+      return isMember(place) && !this.#hasObject(place) ? [this.#call('changes', [f.createStringLiteral(`deletes ${this.#place(place)}`)])] : [];
+    }
+    const target = loopTarget(node) ?? writtenBy(node);
+    if (!target || (ts.isBinaryExpression(node) && isTarget(node))) return [];
+    return placesOf(target).flatMap((place) => {
+      const write = f.createStringLiteral(`changes ${this.#place(place)}`);
+      if (!ts.isIdentifier(place)) return isMember(place) && this.#hasObject(place) ? [] : [this.#call('changes', [write])];
+      const scope = this.#names.scopeOf(place);
+      if (scope === scopeOf(node, true)) return [];
+      const turn = scope && this.#turnOf(scope, node);
+      return [this.#call('changes', turn ? [write, turn] : [write])];
+    });
+  }
+
+  /** The name that holds the turn which made a scope. A write outside the statements of the scope, such as one in the default value of a parameter, cannot read it. */
+  #turnOf(scope: Scope, write: ts.Node): ts.Identifier | undefined {
+    const body = bodyOf(scope);
+    if (!body || !ts.findAncestor(write, (each) => each === body)) return undefined;
+    const known = this.#turns.get(body);
+    if (known) return known;
+    const turn = this.#factory.createUniqueName('turn', ts.GeneratedIdentifierFlags.Optimistic | ts.GeneratedIdentifierFlags.FileLevel);
+    this.#turns.set(body, turn);
+    return turn;
+  }
+
+  /** `const turn = $.turn();` at the start of the statements of a scope, when a write asks for it. The write stands inside, so it was rewritten before. */
+  #rememberedTurn(body: ts.Node): ts.Statement[] {
+    const f = this.#factory;
+    const turn = this.#turns.get(body);
+    return turn ? [f.createVariableStatement(undefined, f.createVariableDeclarationList([f.createVariableDeclaration(turn, undefined, undefined, this.#call('turn', []))], ts.NodeFlags.Const))] : [];
+  }
+
+  /** A `var` in the body of a loop is one variable for all turns, and its declaration writes to it. So the start of the body says that write. */
+  #sharedVariable(loop: ts.ForOfStatement): ts.Statement[] {
+    const f = this.#factory;
+    const findVar = (node: ts.Node): ts.VariableDeclarationList | undefined => {
+      if (ts.isFunctionLike(node) || ts.isClassLike(node)) return undefined;
+      return ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0 ? node : ts.forEachChild(node, findVar);
+    };
+    const list = findVar(loop.statement);
+    const [name] = list?.declarations.flatMap((declaration) => boundNames(declaration.name)) ?? [];
+    if (!list || name === undefined) return [];
+    return [f.createExpressionStatement(ts.setSourceMapRange(this.#call('changes', [f.createStringLiteral(`changes the variable "${name}"`)]), list))];
+  }
+
+  /** Whether the object of a property stands as a value of its own. `super` is no value, and a part of an optional chain cannot leave the chain. */
+  #hasObject(member: Member): boolean {
+    return member.expression.kind !== K.SuperKeyword && !ts.isOptionalChain(member);
+  }
+
+  /** The object of a property or an element that is written: `o.a = 1` becomes `$.changed('changes the property "a"', o).a = 1`. */
+  #changedObject(original: Member, node: ts.Node): ts.Node {
+    const f = this.#factory;
+    if (!isMember(node) || !this.#hasObject(original) || !isWritten(original)) return node;
+    const isDeleted = ts.isDeleteExpression(outermost(original).parent);
+    const object = ts.setSourceMapRange(this.#call('changed', [f.createStringLiteral(`${isDeleted ? 'deletes' : 'changes'} ${this.#place(original)}`), node.expression]), original);
+    return ts.isPropertyAccessExpression(node) ? f.updatePropertyAccessExpression(node, object, node.name) : f.updateElementAccessExpression(node, object, node.argumentExpression);
   }
 
   /** A variable, a property or an element, as a reason names it. */
@@ -242,7 +395,10 @@ class FileRewrite {
   #counted(original: ts.Node, node: ts.Node): ts.Node {
     const f = this.#factory;
     if (ts.isBlock(node) && ts.isFunctionLike(original.parent)) {
-      return f.updateBlock(node, [f.createExpressionStatement(this.#call('enter', this.#received(original.parent))), ...node.statements]);
+      // The object of a class that extends no other one exists from the start. The constructor of any other class gets it from `super()`.
+      const isFirst = ts.isConstructorDeclaration(original.parent) && !isDerived(original.parent.parent);
+      const made = isFirst ? [f.createExpressionStatement(this.#call('made', [f.createThis()]))] : [];
+      return f.updateBlock(node, [f.createExpressionStatement(this.#marked(this.#call('enter', this.#received(original.parent)))), ...this.#rememberedTurn(original), ...made, ...node.statements]);
     }
     if (ts.isArrowFunction(node) && ts.isArrowFunction(original) && !ts.isBlock(node.body)) {
       return f.updateArrowFunction(node, node.modifiers, node.typeParameters, node.parameters, node.type, node.equalsGreaterThanToken, this.#entering(node.body, this.#received(original)));
@@ -278,13 +434,16 @@ class FileRewrite {
     if (ts.isDoStatement(node)) return f.updateDoStatement(node, this.#ticking(node.statement), this.#call('branch', [node.expression]));
     if (ts.isForStatement(node)) return f.updateForStatement(node, node.initializer, node.condition && this.#call('branch', [node.condition]), node.incrementor, this.#ticking(node.statement));
     if (ts.isForOfStatement(node) && ts.isForOfStatement(original)) {
-      return f.updateForOfStatement(node, node.awaitModifier, node.initializer, this.#call('iterate', [node.expression, this.#loopFacts(original)]), node.statement);
+      const first = [...this.#sharedVariable(original), ...this.#rememberedTurn(original.statement)];
+      const body = first.length === 0 ? node.statement : f.createBlock([...first, ...(ts.isBlock(node.statement) ? node.statement.statements : [node.statement])], true);
+      return f.updateForOfStatement(node, node.awaitModifier, node.initializer, this.#call('iterate', [node.expression]), body);
     }
-    if (ts.isCallExpression(original) && this.#isMemberOfGlobal(original.expression, 'Date', 'now')) return this.#call('now', []);
-    if (ts.isNewExpression(original) && this.#isGlobal(original.expression, 'Date') && ts.isNewExpression(node)) return this.#call('date', [...(node.arguments ?? [])]);
+    if (ts.isClassLike(original) && ts.isClassLike(node)) return this.#classOfApp(original, node);
     if (this.#isMemberOfGlobal(original, 'Math', 'random')) return this.#call('outside', [f.createStringLiteral('Math.random')]);
+    if (isMember(original)) return this.#changedObject(original, node);
     if (ts.isThrowStatement(node)) return f.updateThrowStatement(node, this.#call('thrown', [node.expression]));
-    if (ts.isNewExpression(node) || (ts.isCallExpression(node) && ts.isCallExpression(original) && this.#isErrorClass(original.expression))) return this.#call('made', [node]);
+    // A list of the module itself is older than every run, so only a list in a function is told.
+    if ((ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node)) && !isTarget(original) && functionAround(original)) return this.#call('made', [node]);
     if (ts.isCatchClause(node)) return this.#judgingCatch(node);
     if (ts.isTryStatement(node) && node.finallyBlock) return this.#judgingFinally(node, node.finallyBlock);
     return node;
@@ -326,9 +485,153 @@ class FileRewrite {
     return this.#factory.createUniqueName('error', ts.GeneratedIdentifierFlags.Optimistic | ts.GeneratedIdentifierFlags.FileLevel);
   }
 
-  /** `Error('…')` makes an error as `new Error('…')` does. */
-  #isErrorClass(node: ts.Expression): boolean {
-    return ts.isIdentifier(node) && ERRORS.has(node.text) && this.#names.isGlobal(node);
+  #visited(expression: ts.Expression): ts.Expression {
+    return ts.visitNode(expression, this.visit, ts.isExpression);
+  }
+
+  /** The arguments of a call as one list: `[a, ...b]`. */
+  #list(parameters: readonly ts.Expression[] | undefined): ts.Expression {
+    return this.#factory.createArrayLiteralExpression((parameters ?? []).map((each) => this.#visited(each)));
+  }
+
+  /**
+   * Sends each call, each `new` and each tagged template through the checker's object, which decides whether the function may run.
+   * The parts keep their order: receiver, key, function, arguments. Gives nothing for a node that calls nothing.
+   */
+  #calling(node: ts.Node): ts.Expression | undefined {
+    const f = this.#factory;
+    if (ts.isDeleteExpression(node)) {
+      const chain = bare(node.expression);
+      // `delete a?.b().c` is true when the chain ends early.
+      return ts.isOptionalChain(chain) && chainCalls(chain) ? this.#chain(chain, (value) => f.createDeleteExpression(value), () => f.createTrue()) : undefined;
+    }
+    if (ts.isExpression(node) && ts.isOptionalChain(node)) return chainCalls(node) ? this.#chain(node, (value) => value, () => f.createVoidZero()) : undefined;
+    if (ts.isTaggedTemplateExpression(node)) {
+      // `$.strings` is a tag itself, so JavaScript still makes the strings, once for each place.
+      const strings = f.createTaggedTemplateExpression(f.createPropertyAccessExpression(this.#operators, 'strings'), undefined, ts.visitNode(node.template, this.visit, ts.isTemplateLiteral));
+      return this.#guarded('call', node, node.tag, [this.#callee(node.tag), strings]);
+    }
+    if (ts.isNewExpression(node)) {
+      if (this.#isGlobal(node.expression, 'Date')) return this.#call('date', (node.arguments ?? []).map((each) => this.#visited(each)));
+      return this.#guarded('construct', node, node.expression, [this.#visited(node.expression), this.#list(node.arguments)]);
+    }
+    if (!ts.isCallExpression(node)) return undefined;
+    const { expression, arguments: parameters } = node;
+    if (expression.kind === K.SuperKeyword) {
+      const checked = this.#guarded('parent', node, expression, [f.createMetaProperty(K.NewKeyword, f.createIdentifier('target')), this.#list(parameters)]);
+      return f.updateCallExpression(node, expression, undefined, [f.createSpreadElement(checked)]);
+    }
+    if (expression.kind === K.ImportKeyword) {
+      const [specifier, ...options] = parameters.map((each) => this.#visited(each));
+      return specifier && f.updateCallExpression(node, expression, undefined, [this.#guarded('imported', node, expression, [specifier]), ...options]);
+    }
+    if (this.#isMemberOfGlobal(expression, 'Date', 'now')) return this.#call('now', []);
+    return this.#guarded('call', node, expression, [this.#callee(expression), this.#list(parameters)]);
+  }
+
+  /**
+   * One call of the checker's object that stands for a call of the app, with the words of the user first.
+   * It has the place of the name of the function in the source map, so a reason names that line and not the one where a chain over many lines starts.
+   */
+  #guarded(method: string, node: ts.CallExpression | ts.NewExpression | ts.TaggedTemplateExpression, callee: ts.Expression, parameters: readonly ts.Expression[]): ts.Expression {
+    const inner = bare(callee);
+    const named = ts.isPropertyAccessExpression(inner) ? inner.name : node;
+    const call = this.#call(method, [this.#factory.createStringLiteral(this.#wordsOf(node, callee)), ...parameters]);
+    return ts.setSourceMapRange(call, { pos: named.getStart(), end: node.end });
+  }
+
+  /** A call as the user wrote it, without its arguments: `a.b(…)`. A function of a package also gets the name of the package. */
+  #wordsOf(node: ts.CallExpression | ts.NewExpression | ts.TaggedTemplateExpression, callee: ts.Expression): string {
+    const name = shortened(calleeText(callee));
+    if (ts.isTaggedTemplateExpression(node)) return `${name}\`…\``;
+    const root = rootOf(callee);
+    const module = root && this.#names.packageOf(root);
+    const parameters = node.arguments?.length ? '(…)' : '()';
+    return `${ts.isNewExpression(node) ? 'new ' : ''}${name}${parameters}${module === undefined ? '' : ` of "${module}"`}`;
+  }
+
+  /** The function of a call with its receiver: `$.method(a, "b")` for `a.b(…)`, and `$.callee(f)` for a function without a receiver. */
+  #callee(expression: ts.Expression): ts.Expression {
+    const f = this.#factory;
+    const inner = bare(expression);
+    // The parentheses of `(a?.b)(…)` end the chain, and the call still has the receiver `a`.
+    if (ts.isOptionalChain(inner)) return this.#chainCallee(inner, (callee) => callee, () => this.#call('callee', [f.createVoidZero()]));
+    if (!isMember(inner) || this.#isMemberOfGlobal(inner, 'Math', 'random')) return this.#call('callee', [this.#visited(expression)]);
+    if (inner.expression.kind === K.SuperKeyword) return this.#call('superMethod', [f.createThis(), ts.visitEachChild(inner, this.visit, this.#context)]);
+    return this.#member(inner, this.#visited(inner.expression));
+  }
+
+  #member(access: Member, receiver: ts.Expression): ts.Expression {
+    const f = this.#factory;
+    if (ts.isElementAccessExpression(access)) return this.#call('method', [receiver, this.#visited(access.argumentExpression)]);
+    const { name } = access;
+    if (!ts.isPrivateIdentifier(name)) return this.#call('method', [receiver, f.createStringLiteral(name.text)]);
+    const read = f.createArrowFunction(undefined, undefined, [f.createParameterDeclaration(undefined, undefined, 'part')], undefined, undefined, f.createPropertyAccessExpression(f.createIdentifier('part'), name));
+    return this.#call('privateMethod', [receiver, read]);
+  }
+
+  /**
+   * An optional chain with a call in it: `a?.b(c).d` becomes `($.isMissing(a) ? undefined : $.call("a?.b(…)", $.method($.kept(), "b"), [c]).d)`.
+   * @param then makes the rest of the expression from the value of the chain
+   * @param missing the value when the chain ends early
+   */
+  #chain(node: ts.Expression, then: (value: ts.Expression) => ts.Expression, missing: () => ts.Expression): ts.Expression {
+    const f = this.#factory;
+    // `a?.b!.c` is one chain: the `!` is only a type.
+    if (ts.isNonNullExpression(node)) return this.#chain(node.expression, then, missing);
+    if (!ts.isOptionalChain(node)) return then(this.#visited(node));
+    if (ts.isCallExpression(node)) {
+      const called = (callee: ts.Expression): ts.Expression => then(this.#guarded('call', node, node.expression, [callee, this.#list(node.arguments)]));
+      const unlessMissing = (callee: ts.Expression): ts.Expression => this.#unless(this.#guarded('isMissingCallee', node, node.expression, [callee]), called, missing);
+      return this.#chainCallee(node.expression, node.questionDotToken ? unlessMissing : called, missing);
+    }
+    if (!isMember(node)) return then(this.#visited(node));
+    const read = (value: ts.Expression): ts.Expression =>
+      then(ts.isElementAccessExpression(node) ? f.createElementAccessExpression(value, this.#visited(node.argumentExpression)) : f.createPropertyAccessExpression(value, node.name));
+    return this.#chainObject(node, read, missing);
+  }
+
+  /** The function of a call inside a chain. It keeps the receiver, as in `a?.b.c(…)`. */
+  #chainCallee(node: ts.Expression, then: (callee: ts.Expression) => ts.Expression, missing: () => ts.Expression): ts.Expression {
+    if (ts.isNonNullExpression(node)) return this.#chainCallee(node.expression, then, missing);
+    if (!ts.isOptionalChain(node)) return then(this.#callee(node));
+    if (!isMember(node)) return this.#chain(node, (value) => then(this.#call('callee', [value])), missing);
+    return this.#chainObject(node, (object) => then(this.#member(node, object)), missing);
+  }
+
+  /** The object of a property or an element inside a chain. With `?.` the chain ends when the object is missing. */
+  #chainObject(member: Member, then: (object: ts.Expression) => ts.Expression, missing: () => ts.Expression): ts.Expression {
+    const unlessMissing = (object: ts.Expression): ts.Expression => this.#unless(this.#call('isMissing', [object]), then, missing);
+    return this.#chain(member.expression, member.questionDotToken ? unlessMissing : then, missing);
+  }
+
+  /** The value is read again as the first thing after the test, so one place in the checker's object holds it, also around an `await` or a `yield`. */
+  #unless(isMissing: ts.Expression, then: (value: ts.Expression) => ts.Expression, missing: () => ts.Expression): ts.Expression {
+    const f = this.#factory;
+    return f.createParenthesizedExpression(f.createConditionalExpression(isMissing, undefined, missing(),undefined, then(this.#call('kept', []))));
+  }
+
+  /** Puts the mark of the app into the text of a function or a class. */
+  #marked<Node extends ts.Node>(node: Node): Node {
+    return ts.addSyntheticLeadingComment(node, K.MultiLineCommentTrivia, ` ${appCode.mark} `, false);
+  }
+
+  /**
+   * Marks a class as code of the app. An empty static block carries the mark, because a class can have no function.
+   * A class that extends another one and has no constructor passes all its arguments on without a word. So it gets that constructor in writing, and the call of it is guarded.
+   */
+  #classOfApp(original: ts.ClassLikeDeclaration, node: ts.ClassLikeDeclaration): ts.ClassLikeDeclaration {
+    const f = this.#factory;
+    const members: ts.ClassElement[] = [this.#marked(f.createClassStaticBlockDeclaration(f.createBlock([])))];
+    if (isDerived(original) && !original.members.some(ts.isConstructorDeclaration)) {
+      const checked = this.#call('parent', [f.createStringLiteral('super(…)'), f.createMetaProperty(K.NewKeyword, f.createIdentifier('target')), f.createIdentifier('all')]);
+      const call = f.createCallExpression(f.createSuper(), undefined, [f.createSpreadElement(ts.setSourceMapRange(checked, original))]);
+      members.push(f.createConstructorDeclaration(undefined, [f.createParameterDeclaration(undefined, f.createToken(K.DotDotDotToken), 'all')], f.createBlock([f.createExpressionStatement(call)])));
+    }
+    members.push(...node.members);
+    return ts.isClassDeclaration(node)
+      ? f.updateClassDeclaration(node, node.modifiers, node.name, node.typeParameters, node.heritageClauses, members)
+      : f.updateClassExpression(node, node.modifiers, node.name, node.typeParameters, node.heritageClauses, members);
   }
 
   #isGlobal(node: ts.Node, name: string): boolean {
@@ -413,48 +716,6 @@ class FileRewrite {
     return statements;
   }
 
-  /**
-   * What the body of a `for…of` loop does that a loop over the rows of a table must not do.
-   * Such a loop runs its body on one row that stands for all rows, so the body must depend on its own row only.
-   */
-  #loopFacts(loop: ts.ForOfStatement): ts.Expression {
-    const declared = new Set<string>(ts.isVariableDeclarationList(loop.initializer) ? loop.initializer.declarations.flatMap((declaration) => boundNames(declaration.name)) : []);
-    const parameters = new Set(this.#parameters.flat());
-    const collectDeclared = (node: ts.Node): void => {
-      if (ts.isVariableDeclaration(node)) for (const name of boundNames(node.name)) declared.add(name);
-      if (ts.isFunctionDeclaration(node) && node.name) declared.add(node.name.text);
-      if (ts.isParameter(node)) for (const name of boundNames(node.name)) declared.add(name);
-      ts.forEachChild(node, collectDeclared);
-    };
-    collectDeclared(loop.statement);
-    const isStoreCall = (callee: ts.Expression): boolean => {
-      const [root, env, ...rest] = callee.getText().split('.');
-      return root !== undefined && parameters.has(root) && env === 'env' && rest.length === 2;
-    };
-    let assignsOuter = false;
-    let exitsEarly = false;
-    let callsOutside = false;
-    const inspect = (node: ts.Node): void => {
-      const target = writtenBy(node);
-      if (target && !declared.has(rootOf(target)?.text ?? '')) assignsOuter = true;
-      if (ts.isReturnStatement(node) || ts.isBreakStatement(node) || ts.isThrowStatement(node)) exitsEarly = true;
-      if (ts.isCallExpression(node) && !isStoreCall(node.expression)) {
-        const root = rootOf(node.expression);
-        const isPure = root !== undefined && PURE.has(root.text) && this.#names.isGlobal(root);
-        if (!declared.has(root?.text ?? '') && !isPure) callsOutside = true;
-      }
-      ts.forEachChild(node, inspect);
-    };
-    inspect(loop.statement);
-    const f = this.#factory;
-    const flag = (value: boolean): ts.Expression => (value ? f.createTrue() : f.createFalse());
-    return f.createObjectLiteralExpression([
-      f.createPropertyAssignment('assignsOuter', flag(assignsOuter)),
-      f.createPropertyAssignment('exitsEarly', flag(exitsEarly)),
-      f.createPropertyAssignment('callsOutside', flag(callsOutside)),
-    ]);
-  }
-
   #call(method: string, parameters: readonly ts.Expression[]): ts.CallExpression {
     return this.#factory.createCallExpression(this.#factory.createPropertyAccessExpression(this.#operators, method), undefined, parameters);
   }
@@ -466,7 +727,7 @@ class FileRewrite {
 
   /** `($.enter(), expression)`: an expression that runs as a function does, with its entry counted first. */
   #entering(expression: ts.Expression, received: readonly ts.Expression[]): ts.Expression {
-    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#call('enter', received), expression));
+    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#marked(this.#call('enter', received)), expression));
   }
 
   /** Everything that a function gets from its caller: its parameters by name, and `...arguments` when it uses that. */
@@ -488,7 +749,14 @@ class FileRewrite {
 /**
  * Rewrites the source of an app so that its operators and conditions go through `$`, the checker's object.
  * In a file that uses the name `$` itself, the object gets another name.
- * It also counts each step of a loop and each entry of a function, so that code without an end ends the run.
+ * It does more than that, and each job closes a way in which a run could say something wrong:
+ * - it counts each step of a loop and each entry of a function, so that code without an end ends the run;
+ * - it sends each call, each `new` and each tagged template through the guard, which decides whether the checker can follow the function;
+ * - it puts a call in front of each write that can outlive its function, because a filter and an invariant may not write;
+ * - it asks at each write which turn of a loop made the variable or the object, because a loop over rows may change only what its turn made;
+ * - it tells of each list and each object that a function writes out, so the guard knows them from those that are older than the run;
+ * - it gives the error of a `throw`, and each error that reaches a `catch` or a `finally`, to the checker before the app can drop it;
+ * - it replaces the clock and everything from outside the store, such as `fetch` and the imports of other modules.
  * The result is plain JavaScript that also runs on plain values, where `$` does what the operator did.
  */
 export class Rewriter {

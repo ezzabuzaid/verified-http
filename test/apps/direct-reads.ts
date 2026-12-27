@@ -5,6 +5,7 @@ import { contextStorage, getContext } from 'hono/context-storage';
 import { getCookie } from 'hono/cookie';
 import { createFactory } from 'hono/factory';
 import { mount } from 'hono/mount';
+import { HonoRequest } from 'hono/request';
 import { routePath } from 'hono/route';
 import { validator } from 'hono/validator';
 import * as z from 'zod';
@@ -77,6 +78,42 @@ both('/behind-a-catch', (c) => {
 });
 const isForced = (c: Context) => c.req.query('force') === 'yes';
 both('/helper', (c) => answers(c, isForced(c)));
+
+// Only the module can look for the name of the matched routes. A handler reads them by that name.
+const [matchedRoutes] = Object.getOwnPropertySymbols(HonoRequest.prototype) as [keyof HonoRequest];
+both('/matched-routes', (c) => answers(c, c.req[matchedRoutes] === undefined));
+both('/raw-has', (c) => answers(c, 'force' in c.req.raw));
+both('/raw-names', (c) => answers(c, { ...c.req.raw }.url !== undefined));
+both('/raw-write', (c) => {
+  (c.req.raw as { force?: boolean }).force = true;
+  return answers(c, (c.req.raw as { force?: boolean }).force === true);
+});
+
+// The worker starts with the module, so it belongs to the call of no handler.
+type Job = { readonly c: Context<Env>; readonly end: (isForced: boolean) => void };
+let jobs: readonly Job[] = [];
+let wake = Promise.withResolvers<void>();
+const step = async (): Promise<void> => {
+  await wake.promise;
+  wake = Promise.withResolvers<void>();
+  const taken = jobs;
+  jobs = [];
+  for (const { c, end } of taken) {
+    try {
+      end(c.req.header('x-force') === 'yes');
+    } catch {
+      end(false);
+    }
+  }
+  return step();
+};
+void step();
+both('/in-a-worker', async (c) => {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  jobs = [...jobs, { c, end: resolve }];
+  wake.resolve();
+  return answers(c, await promise);
+});
 
 // Code of Hono that reads for the app
 both('/cookie', (c) => answers(c, getCookie(c, 'force') === 'yes'));

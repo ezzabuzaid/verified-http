@@ -1,27 +1,16 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { Context } from 'hono';
 import { HonoRequest } from 'hono/request';
 import { checkSessionOf } from '../app/check-session.ts';
 import { executions } from './execution.ts';
 import type { Executions } from './execution.ts';
+import { handlerCalls } from './handler-calls.ts';
+import type { HandlerCalls } from './handler-calls.ts';
 
 /** The members of a request that say nothing about what a client sent, or that the guard judges in their own way. */
 const UNGUARDED = new Set<PropertyKey>(['constructor', 'routeIndex', 'addValidatedData', 'valid', 'raw']);
 
 function isObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null;
-}
-
-/** One call of one handler or middleware. */
-class HandlerCall {
-  /** Whether code of the app ran in this call. Until then only Hono ran in it. */
-  isOfApp = false;
-  /** The parts of the request that Hono read in this call. */
-  readonly reads: Set<string>;
-
-  constructor(...reads: string[]) {
-    this.reads = new Set(reads);
-  }
 }
 
 /**
@@ -32,21 +21,24 @@ class HandlerCall {
  */
 export class RequestGuard {
   readonly #executions: Executions;
-  readonly #calls = new AsyncLocalStorage<HandlerCall>();
+  readonly #calls: HandlerCalls;
   readonly #guarded = new WeakSet<object>();
+  /** The `valid` of each guarded request. */
+  readonly #readers = new WeakSet<object>();
   /** What `input()` gave. */
   readonly #declared = new WeakSet<object>();
   /** The real request behind each object that the app got for `c.req.raw`. */
   readonly #hidden = new WeakMap<object, Request>();
 
-  constructor(runs: Executions) {
+  constructor(runs: Executions, calls: HandlerCalls) {
     this.#executions = runs;
+    this.#calls = calls;
     this.#watchContexts();
   }
 
-  /** Runs one handler, or code of the checker that reads for the app. */
+  /** Runs code of the checker that reads for the app. */
   call<Result>(work: () => Result): Result {
-    return this.#calls.run(new HandlerCall(), work);
+    return this.#calls.run(work);
   }
 
   /**
@@ -54,7 +46,7 @@ export class RequestGuard {
    * @param received the values of its parameters
    */
   enter(received: readonly unknown[]): void {
-    const call = this.#calls.getStore();
+    const call = this.#calls.current();
     if (!call) return;
     call.isOfApp = true;
     if (call.reads.size > 0 && !received.every((value) => this.#isHarmless(value))) this.#refuse([...call.reads].join(', '));
@@ -69,7 +61,7 @@ export class RequestGuard {
   passOn<Result>(request: unknown, answer: (request: unknown) => Result): Result {
     const real = isObject(request) ? this.#hidden.get(request) : undefined;
     // The app below can have a `getPath` of its own. That function would get the real request, so the read counts here.
-    return real ? this.#calls.run(new HandlerCall('c.req.raw'), () => answer(real)) : answer(request);
+    return real ? this.#calls.run(() => answer(real), 'c.req.raw') : answer(request);
   }
 
   /** Every context gives its request here, also one of a Hono app that the checker does not know. */
@@ -97,14 +89,19 @@ export class RequestGuard {
     }
     this.#guardRaw(request);
     const { valid } = request;
-    Object.defineProperty(request, 'valid', {
-      value: (target: string) => {
-        const data: unknown = Reflect.apply(valid, request, [target]);
-        const isDeclared = data === undefined || (isObject(data) && this.#declared.has(data));
-        if (!isDeclared) this.#read(`c.req.valid('${target}')`);
-        return data;
-      },
-    });
+    const guarded = (target: string): unknown => {
+      const data: unknown = Reflect.apply(valid, request, [target]);
+      const isDeclared = data === undefined || (isObject(data) && this.#declared.has(data));
+      if (!isDeclared) this.#read(`c.req.valid('${target}')`);
+      return data;
+    };
+    this.#readers.add(guarded);
+    Object.defineProperty(request, 'valid', { value: guarded });
+  }
+
+  /** Whether a function is the `c.req.valid` of a guarded request. */
+  isReader(called: unknown): boolean {
+    return typeof called === 'function' && this.#readers.has(called);
   }
 
   #guardMember(request: HonoRequest, owner: object, key: PropertyKey, enumerable: boolean): void {
@@ -130,7 +127,7 @@ export class RequestGuard {
     Object.defineProperty(request, 'raw', {
       enumerable: true,
       get: () => {
-        const call = this.#calls.getStore();
+        const call = this.#calls.current();
         if (!call || call.isOfApp) return hidden;
         this.#read('c.req.raw');
         return raw;
@@ -156,7 +153,7 @@ export class RequestGuard {
   }
 
   #read(what: string): void {
-    const call = this.#calls.getStore();
+    const call = this.#calls.current();
     if (!call || call.isOfApp) this.#refuse(what);
     else call.reads.add(what);
   }
@@ -172,4 +169,4 @@ export class RequestGuard {
   }
 }
 
-export const requestGuard = new RequestGuard(executions);
+export const requestGuard = new RequestGuard(executions, handlerCalls);

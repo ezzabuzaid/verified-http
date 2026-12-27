@@ -30,12 +30,16 @@ void test('only a throw of the app and a rejection of the store count as a faile
     ['/tasks/throws-http-409', 'VIOLATED'],
     ['/tasks/reads-undefined', nobody("TypeError: Cannot read properties of undefined (reading 'most')")],
     ['/tasks/calls-no-function', nobody('TypeError: limits.most is not a function')],
-    ['/tasks/uses-what-the-checker-lacks', nobody('TypeError: task.status.trim is not a function')],
-    ['/tasks/throws-what-it-caught', nobody('TypeError: task.status.trim is not a function').replace('ended the handler', 'reached a "catch" or a "finally" of the app')],
-    ['/tasks/zod-throws', nobody('ZodError: [ { "expected": "string", "code": "invalid_type", "path": [], "message": "Invalid input: expected string, received SymbolicString" } ]')],
+    ['/tasks/uses-what-the-checker-lacks', nobody("TypeError: Cannot read properties of undefined (reading 'toFixed')")],
+    ['/tasks/throws-what-it-caught', nobody("TypeError: Cannot read properties of undefined (reading 'toFixed')").replace('ended the handler', 'reached a "catch" or a "finally" of the app')],
+    ['/tasks/zod-throws', 'UNKNOWN: the call of z.string() of "zod" (endings.ts:90): the checker has no model for it'],
+    [
+      '/tasks/zod-throws-in-the-check',
+      nobody('ZodError: [ { "expected": "string", "code": "invalid_type", "path": [ "properties", "note", "type" ], "message": "Invalid input: expected string, received array" } ]'),
+    ],
     ['/tasks/gives-no-answer', 'UNKNOWN: the handler gave no response'],
     ['/printers/throws', 'PROVED'],
-    ['/printers/uses-what-the-checker-lacks', nobody('TypeError: task.status.trim is not a function')],
+    ['/printers/uses-what-the-checker-lacks', nobody("TypeError: Cannot read properties of undefined (reading 'toFixed')")],
     ['/bug-beside-an-error', 'VIOLATED'],
     ['/admin/bug', nobody('HTTPException with the status 401')],
   ]);
@@ -52,7 +56,7 @@ void test('an error handler of the app that throws ends the request as the error
   assert.deepEqual(verdicts, [
     ['/tasks', 'PROVED'],
     ['/throws', 'PROVED'],
-    ['/uses-what-the-checker-lacks', nobody('TypeError: task.status.trim is not a function')],
+    ['/uses-what-the-checker-lacks', nobody("TypeError: Cannot read properties of undefined (reading 'toFixed')")],
   ]);
   assert.deepEqual(result.model.differences, []);
 });
@@ -63,13 +67,14 @@ void test('an invariant that the checker cannot read is UNKNOWN with the reason,
   const result = await check.check();
 
   assert.ok(!(result instanceof InterruptedCheck));
-  assert.deepEqual(result.invariants, ['plain', 'with Math.abs', 'with a catch', 'with a method of a text']);
+  assert.deepEqual(result.invariants, ['plain', 'with Math.abs', 'with a catch', 'with the length of a text']);
+  const abs = 'UNKNOWN: the call of Math.abs(…) with a value of the request or of a row (unreadable-invariants.ts:11): the checker has no model for it';
   const refused = 'UNKNOWN: a symbolic value reached code that the checker cannot follow';
-  const failed = 'UNKNOWN: the invariant ended with an error (TypeError: task.status.trim is not a function)';
+  const failed = "UNKNOWN: the invariant ended with an error (TypeError: Cannot read properties of undefined (reading 'toFixed'))";
   const verdicts = result.routes.map((route) => [route.path, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label))]);
   assert.deepEqual(verdicts, [
-    ['/tasks', 'PROVED', refused, refused, failed],
-    ['/bug', 'VIOLATED', refused, refused, failed],
+    ['/tasks', 'PROVED', abs, refused, failed],
+    ['/bug', 'VIOLATED', abs, refused, failed],
   ]);
 });
 

@@ -4,6 +4,7 @@ import { validator } from 'hono/validator';
 import type * as z from 'zod';
 import { honoApps } from '../check/hono-apps.ts';
 import { requestGuard } from '../check/request-guard.ts';
+import { workingFunctions } from '../check/working-functions.ts';
 import type { DatabaseSchema, Tables, TablesOf } from '../schema/database-schema.ts';
 import { impersonate } from '../symbolic/symbolic.ts';
 import { checkSessionOf } from './check-session.ts';
@@ -34,6 +35,7 @@ export function input<Schema extends z.ZodType>(schema: Schema) {
   });
   // A middleware of the app can call this one, and it reads the body then too.
   const inOwnCall: typeof validate = (c, next) => requestGuard.call(() => validate(c, next));
+  workingFunctions.handOut(inOwnCall);
   return inOwnCall;
 }
 

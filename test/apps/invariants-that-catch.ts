@@ -1,7 +1,9 @@
 import * as z from 'zod';
 import { database, defineApp, input, integer, table, text } from '../../src/index.ts';
 
-// A text of the checker has no method `trim`, so both invariants with a `catch` always end in it.
+const limits: { readonly daily?: { readonly most: number } } = {};
+
+// The first read of `most` throws, so both invariants with a `catch` always end in it.
 export const schema = database({
   tasks: table({ total: integer({ min: 0, max: 1_000 }), done: integer({ min: 0, max: 1_000 }), status: text() }),
 });
@@ -12,7 +14,7 @@ export const invariants = schema.invariants({
   'gives false': (db) =>
     db.tasks.every((task) => {
       try {
-        return task.status.trim() !== '';
+        return task.done <= limits.daily!.most;
       } catch {
         return false;
       }
@@ -20,7 +22,7 @@ export const invariants = schema.invariants({
   'gives true': (db) =>
     db.tasks.every((task) => {
       try {
-        return task.status.trim() !== '';
+        return task.done <= limits.daily!.most;
       } catch {
         return true;
       }

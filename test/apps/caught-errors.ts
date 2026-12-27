@@ -4,7 +4,7 @@ import * as z from 'zod';
 import { database, defineApp, input, integer, table, text } from '../../src/index.ts';
 
 // Each route writes a `done` that is larger than `total`, and then its own code catches an error.
-// A real text has the method `trim`, so a real request has no error there and keeps the wrong write.
+// The checker cannot tell whether a real request has an error that nobody meant. Without the error the request keeps the wrong write.
 export const schema = database({
   tasks: table({ total: integer({ min: 0, max: 1_000 }), done: integer({ min: 0, max: 1_000 }), status: text() }),
 });
@@ -35,10 +35,13 @@ app.post('/tasks', async (c) => {
   return c.json({}, 201);
 });
 
+/** Only the check fails here, and nobody means that. A real text has a length, so a real request has no error and keeps the wrong write. */
+const usesWhatTheCheckerLacks = ({ status }: Pick<Task, 'status'>) => status.length.toFixed();
+
 // The app catches an error that nobody meant.
 route('/answers-500', (task, c) => {
   try {
-    task.status.trim();
+    usesWhatTheCheckerLacks(task);
   } catch {
     return c.json({}, 500);
   }
@@ -46,7 +49,7 @@ route('/answers-500', (task, c) => {
 });
 route('/throws-its-own', (task) => {
   try {
-    task.status.trim();
+    usesWhatTheCheckerLacks(task);
   } catch (error) {
     throw new HTTPException(500, { cause: error });
   }
@@ -54,7 +57,7 @@ route('/throws-its-own', (task) => {
 });
 route('/reads-only-the-message', (task, c) => {
   try {
-    task.status.trim();
+    usesWhatTheCheckerLacks(task);
   } catch ({ message = 'no message' }: any) {
     return c.json({ message }, 500);
   }
@@ -63,7 +66,7 @@ route('/reads-only-the-message', (task, c) => {
 route('/finally-answers-500', (task, c) => {
   let isDone = false;
   try {
-    task.status.trim();
+    usesWhatTheCheckerLacks(task);
     isDone = true;
   } finally {
     if (!isDone) return c.json({}, 500);
@@ -75,7 +78,7 @@ route('/finally-hides-the-error-of-a-catch', (task, c) => {
   try {
     throw new Error('the printer is off');
   } catch {
-    task.status.trim();
+    usesWhatTheCheckerLacks(task);
     isDone = true;
   } finally {
     if (!isDone) return c.json({}, 500);
@@ -83,9 +86,9 @@ route('/finally-hides-the-error-of-a-catch', (task, c) => {
   return undefined;
 });
 route('/catches-in-a-callback', (task, c) => {
-  const [answer] = [task].map((each) => {
+  const [answer] = [task].map(() => {
     try {
-      each.status.trim();
+      usesWhatTheCheckerLacks(task);
       return undefined;
     } catch {
       return c.json({}, 500);
@@ -103,14 +106,16 @@ route('/catches-an-error-inside-the-store', async (task, c) => {
 });
 
 // The worker starts with the module, so its code belongs to the run of no handler.
-const jobs: { readonly task: Task; readonly end: (isDone: boolean) => void }[] = [];
+let jobs: readonly { readonly task: Task; readonly end: (isDone: boolean) => void }[] = [];
 let wake = Promise.withResolvers<void>();
 const step = async (): Promise<void> => {
   await wake.promise;
   wake = Promise.withResolvers<void>();
-  for (const { task, end } of jobs.splice(0)) {
+  const taken = jobs;
+  jobs = [];
+  for (const { task, end } of taken) {
     try {
-      task.status.trim();
+      usesWhatTheCheckerLacks(task);
       end(true);
     } catch {
       end(false);
@@ -121,25 +126,25 @@ const step = async (): Promise<void> => {
 void step();
 route('/catches-in-a-worker', async (task, c) => {
   const { promise, resolve } = Promise.withResolvers<boolean>();
-  jobs.push({ task, end: resolve });
+  jobs = [...jobs, { task, end: resolve }];
   wake.resolve();
   return (await promise) ? undefined : c.json({}, 500);
 });
 
 // Nobody meant these errors either, and no `catch` clause stands where they end.
 route('/handles-a-rejection', async (task, c) => {
-  const isDone = await (async () => task.status.trim())().then(
+  const isDone = await (async () => task.status.length.toFixed())().then(
     () => true,
     () => false,
   );
   return isDone ? undefined : c.json({}, 500);
 });
 route('/calls-catch', async (task, c) => {
-  const text = await (async () => task.status.trim())().catch(() => undefined);
+  const text = await (async () => task.status.length.toFixed())().catch(() => undefined);
   return text === undefined ? c.json({}, 500) : undefined;
 });
 route('/waits-for-all-settled', async (task, c) => {
-  const [result] = await Promise.allSettled([(async () => task.status.trim())()]);
+  const [result] = await Promise.allSettled([(async () => task.status.length.toFixed())()]);
   return result?.status === 'rejected' ? c.json({}, 500) : undefined;
 });
 

@@ -11,6 +11,7 @@ void test('a handler that reads the request past input() is UNKNOWN, however the
 
   assert.ok(!(result instanceof InterruptedCheck));
   const reads = (what: string): string => `UNKNOWN: the handler reads the request directly (${what}), and the checker knows only the input that input() declares`;
+  const noModel = (call: string): string => `UNKNOWN: the call of ${call}: the checker has no model for it`;
   const verdicts = result.routes.map((route) => [`${route.method} ${route.path}`, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label))]);
   const inBoth = (path: string, verdict: string): string[][] => [
     [`GET ${path}`, verdict],
@@ -39,9 +40,15 @@ void test('a handler that reads the request past input() is UNKNOWN, however the
     ...inBoth('/copied', reads('c.req.path')),
     ...inBoth('/behind-a-catch', reads('c.req.query')),
     ...inBoth('/helper', reads('c.req.query')),
-    ...inBoth('/cookie', reads('c.req.raw.headers')),
-    ...inBoth('/route-path', reads('the matched routes of c.req')),
-    ...inBoth('/stored', reads('c.req.query')),
+    ...inBoth('/matched-routes', reads('the matched routes of c.req')),
+    ...inBoth('/raw-has', reads('c.req.raw')),
+    ...inBoth('/raw-names', reads('c.req.raw')),
+    ...inBoth('/raw-write', reads('c.req.raw')),
+    ...inBoth('/in-a-worker', reads('c.req.header')),
+    // The checker has no model of these functions of Hono, so it stops at the call. The call names what the handler reads, and the read inside it never starts.
+    ...inBoth('/cookie', noModel('getCookie(…) of "hono/cookie" (direct-reads.ts:119)')),
+    ...inBoth('/route-path', noModel('routePath(…) of "hono/route" (direct-reads.ts:120)')),
+    ...inBoth('/stored', noModel('getContext() of "hono/context-storage" (direct-reads.ts:121)')),
     // Hono reads the content type first, and the query through the URL.
     ...inBoth('/validator', reads('c.req.header, c.req.raw, c.req.queries, c.req.url')),
     ...inBoth('/validator-of-the-library', reads("c.req.valid('query')")),

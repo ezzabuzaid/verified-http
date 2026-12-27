@@ -4,9 +4,11 @@ import { StoreRejection } from '../store/table.ts';
 import { appErrors } from './app-errors.ts';
 import { Answered, AppThrew, describeError, GaveUp, StoreRejected, Unexplained } from './ending.ts';
 import type { Ending, LostEnding, MeantEnding } from './ending.ts';
+import { handlerCalls } from './handler-calls.ts';
 import { AppModule, Replay } from './owner.ts';
 import type { Owner } from './owner.ts';
 import { Refusal } from './refusal.ts';
+import { rowTurns } from './row-turns.ts';
 import { StillWaiting } from './waiting.ts';
 
 /**
@@ -63,6 +65,9 @@ export interface Followed {
   /** Whether the code is one condition for all rows. It cannot take a decision, so both sides of `&&` and `||` become one condition. */
   readonly isOneCondition: boolean;
 }
+
+/** The code of the app that the checker follows on symbolic values. The check runs each of them once for all rows, except a handler. */
+export type FollowedCode = 'a handler' | 'a loop over rows' | 'a filter' | 'an invariant';
 
 /** What a run does at one moment: it runs the code of the handler, it tries a right side that should not act, or it runs a filter. */
 type Stage =
@@ -221,6 +226,8 @@ export class Execution implements Owner {
   /** What an answer means. An error that ends the handler changes it. */
   #meant: (status: number) => MeantEnding = (status) => new Answered(status);
   #isJudged = false;
+  /** Whether a handler of this run gave its answer. */
+  #hasAnswered = false;
   #fuel = 1_000;
   #calls = 1_000;
 
@@ -236,14 +243,30 @@ export class Execution implements Owner {
    * @param use what the handler uses, such as `a condition`. The reason names it.
    */
   open(use: string): OpenRun {
+    // Code of the module, such as a worker, works for no one handler. So it may use the run only as long as no handler answered.
+    if (handlerCalls.current()?.hasAnswered ?? this.#hasAnswered) this.#refuseLateWork(use);
+    // The check ran the body once, so what the body left behind is there once too, and not once for each row.
+    if (rowTurns.current()?.isOver) this.giveUp(`a loop over rows did not wait for work that it started, and that work went on after its turn: it used ${use}`);
     return this.#way(use);
   }
 
-  /** The handler answered, or it can only wait. What it does from now on is not part of the request. */
+  /**
+   * A handler gave its answer, and Hono goes on with it: it can still be in the middle of a middleware that waits for `next()`.
+   * What that handler left behind is late work already. A real host keeps or loses its writes by the number of promise jobs that come before the answer is sent, so no verdict may depend on it.
+   */
+  answered(): void {
+    this.#hasAnswered = true;
+  }
+
+  /** The app answered, or it can only wait. What it does from now on is not part of the request. */
   close(): void {
     // A loop writes at its end, for all rows at once. A real loop has changed some of the rows by now.
     if (this.#run.inRowLoop) this.abandon('the handler answered before its loop over the rows of a table ended');
-    this.#way = (use) => this.giveUp(`the handler went on working after it answered: it used ${use}`);
+    this.#way = (use) => this.#refuseLateWork(use);
+  }
+
+  #refuseLateWork(use: string): never {
+    return this.giveUp(`the handler went on working after it answered: it used ${use}`);
   }
 
   giveUp(reason: string): never {
@@ -315,9 +338,11 @@ export class Execution implements Owner {
     return this.#lost?.reason;
   }
 
-  /** Whether a filter runs now. */
-  get isInFilter(): boolean {
-    return this.#run.isOneCondition;
+  /** The code that runs now. */
+  get code(): FollowedCode {
+    if (this.#run.isOneCondition) return 'a filter';
+    // Work that a body left behind still belongs to its loop when that loop is over.
+    return this.#run.inRowLoop || rowTurns.current() ? 'a loop over rows' : 'a handler';
   }
 
   get path(): readonly BoolTerm[] {
@@ -374,7 +399,7 @@ export class Executions {
 
   run<Result>(execution: Execution, work: () => Result): Result {
     this.#latest = execution;
-    return this.#storage.run(execution, work);
+    return rowTurns.keep(() => this.#storage.run(execution, work));
   }
 
   /** Evaluates an invariant, on symbolic values in the proof and on real ones in the replay. It throws a `Refusal` when the result says nothing, also when the invariant caught the refusal or failed with another error. */
@@ -403,6 +428,12 @@ export class Executions {
   /** Whether the current code works for a run, also when it is code of the module, such as a worker. */
   get isInRun(): boolean {
     return this.#storage.getStore() !== undefined && this.#owner() instanceof Execution;
+  }
+
+  /** The run that the current code works for. Code of the module, such as a worker, works for the run that goes on now. */
+  served(): Execution | undefined {
+    const owner = this.#owner();
+    return owner instanceof Execution ? owner : undefined;
   }
 
   /** An error handler of a Hono app takes this error, so it ended a handler, whatever the error handler answers. */
@@ -461,16 +492,49 @@ export class Executions {
 
   /**
    * The current code is about to write. JavaScript runs a filter and a condition of an invariant once for each row, and never on an empty table.
-   * The check runs them once, so what they write says nothing about a real request, and they may only compute. Every other code may write.
+   * The check runs them once, so what they write says nothing about a real request, and they may only compute. A loop over rows may write to what its body made: `changeOutsideTurn`.
    * @param write what the code does, such as `changes the variable "seen"`. The reason names it.
    */
   write(write: string): void {
     const owner = this.#owner();
-    const isInFilter = owner instanceof Execution && owner.isInFilter;
-    if (!isInFilter && !(owner instanceof InvariantEvaluation)) return;
-    const code = isInFilter ? 'a filter' : 'an invariant';
-    const place = this.#app?.place() ?? '';
-    this.refuse(`${code} must only compute, because the check runs it once for all rows, but it ${write}${place}`);
+    if (owner instanceof InvariantEvaluation) this.#refuseWrite('an invariant', write);
+    if (owner instanceof Execution && owner.code === 'a filter') this.#refuseWrite(owner.code, write);
+  }
+
+  /**
+   * The current code calls a function that changes its receiver, such as `push`. A loop over rows may not do it either: the rewriter sees only the writes that the body itself has.
+   * @param code the code that calls
+   * @param call what it does, such as `calls seen.push(…)`
+   */
+  change(code: FollowedCode, call: string): void {
+    if (code !== 'a handler') this.#refuseWrite(code, call);
+  }
+
+  /**
+   * The body of a loop over rows is about to change something that its turn did not make. Each row would change it again, and the check runs the body once.
+   * @param write what the code does, such as `changes the variable "count"`
+   */
+  changeOutsideTurn(write: string): never {
+    return this.refuse(`a loop over rows may change only its row and what the body itself made, because the check runs the body once for all rows, but it ${write}${this.place()}. Use sum() or count() for a total`);
+  }
+
+  #refuseWrite(code: FollowedCode, write: string): never {
+    return this.refuse(`${code} must only compute, because the check runs it once for all rows, but it ${write}${this.place()}`);
+  }
+
+  /** The line of the app that runs now, as the end of a reason. */
+  place(): string {
+    return this.#app?.place() ?? '';
+  }
+
+  /**
+   * Which code runs now on symbolic values, also when it is code of the module that works for a run, such as a worker.
+   * Gives nothing while the module loads and in the replay. There every value is real, also for an invariant, so nothing has to be followed.
+   */
+  followed(): FollowedCode | undefined {
+    const owner = this.#owner();
+    if (owner instanceof Execution) return owner.code;
+    return owner instanceof InvariantEvaluation && !(this.#latest instanceof Replay) ? 'an invariant' : undefined;
   }
 
   /** Stops at code that the checker cannot follow. It never guesses. */

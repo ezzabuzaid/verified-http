@@ -1,21 +1,15 @@
 import { Decisions, refuse } from '../../check/execution.ts';
 import type { RowDecider } from '../../check/execution.ts';
+import { rowTurns } from '../../check/row-turns.ts';
 import type { TableSchema } from '../../schema/database-schema.ts';
 import type { BoolTerm, IntTerm, Smt, Term } from '../../smt/smt.ts';
-import { impersonate } from '../../symbolic/symbolic.ts';
+import { symbolicRecord } from '../../symbolic/symbolic.ts';
 import type { Scope } from '../../symbolic/symbolic.ts';
 import { conditionTerm } from '../../symbolic/symbolic-boolean.ts';
 import { SymbolicInteger } from '../../symbolic/symbolic-integer.ts';
 import { StoreRejection } from '../table.ts';
 import type { AnyRow } from '../table.ts';
 import type { OpenDatabase, SymbolicDatabase } from './symbolic-database.ts';
-
-/** What the rewriter saw in the body of a `for…of` loop. A loop over rows is sound only when all three are false. */
-export interface LoopFacts {
-  readonly assignsOuter: boolean;
-  readonly exitsEarly: boolean;
-  readonly callsOutside: boolean;
-}
 
 /** One path through the body of the loop: the conditions that lead to it and what it writes to the row. */
 class RowPath {
@@ -33,7 +27,8 @@ class RowPath {
  * The body runs on one row that stands for every row: once for each path through the body.
  * Then the sweep states the effect for all rows at once:
  * "each row that passes the filter and takes path 1 gets these values, path 2 those, …".
- * This is sound only when the body reads and writes its own row and nothing that the loop changes.
+ * This is sound only when the body changes nothing but its own row and what it made itself, and when it runs to its end for every row.
+ * Both are decided while the body runs: the sweep refuses a loop that ends early, and `Operators.changes` and `Operators.changed` refuse a write to something older than the turn.
  */
 export class RowSweep implements Scope, RowDecider {
   readonly table: string;
@@ -54,8 +49,8 @@ export class RowSweep implements Scope, RowDecider {
     this.#id = smt.int(smt.fresh(`each ${table} row`));
     const open = this.#open();
     const state = open.state(table);
-    const columns = schema.names().map((column) => [column, schema.kind(column).symbolic(smt, state.column(column).at(this.#id), this)]);
-    this.#row = impersonate<AnyRow>({ ...Object.fromEntries(columns), id: new SymbolicInteger(smt, this.#id, this) });
+    const columns = schema.names().map((column) => [column, schema.kind(column).symbolic(smt, state.column(column).at(this.#id), this)] as const);
+    this.#row = symbolicRecord<AnyRow>([...columns, ['id', new SymbolicInteger(smt, this.#id, this)]]);
     this.#matches = smt.and(state.exists.at(this.#id), conditionTerm(smt, open.run.plainly(state.exists.at(this.#id), () => filter(this.#row))));
   }
 
@@ -64,24 +59,40 @@ export class RowSweep implements Scope, RowDecider {
   }
 
   /** The rows as the rewritten `for…of` reads them: the one row, once for each path through the body. */
-  *rows(facts: LoopFacts): Generator<AnyRow> {
-    if (facts.assignsOuter) refuse('a loop over rows changes a variable from outside the loop: use sum() or count() for a total');
-    if (facts.exitsEarly) refuse('a loop over rows stops early: use some() to ask whether a row exists');
-    if (facts.callsOutside) refuse('a loop over rows calls code other than the store');
+  *rows(): Generator<AnyRow> {
     const paths: RowPath[] = [];
-    this.#open().sweep(this);
+    const outer = rowTurns.current();
+    let isAtItsEnd = false;
+    const open = this.#open();
+    // The end of the inner loop would end the outer one too, and what the outer body does after it would count once.
+    if (open.activeSweep) refuse('a loop over rows inside another loop over rows is not followed');
+    open.sweep(this);
     try {
       for (let decisions: Decisions | undefined = new Decisions(); decisions; decisions = this.#path?.decisions.next()) {
         if (paths.length === 64) refuse('the body of a loop over rows has more than 64 paths');
         this.#path = new RowPath(decisions);
         paths.push(this.#path);
-        yield this.#row;
+        yield* this.#turn();
       }
+      isAtItsEnd = true;
     } finally {
+      rowTurns.resume(outer);
       this.#closed = true;
       this.#open().sweep(undefined);
+      // A `break`, a `return` or an error ends the loop here, on one path of the body. The other paths did not run, and which rows had their turn is not known.
+      if (!isAtItsEnd) refuse('a loop over rows stops early: use some() to ask whether a row exists');
     }
     this.#apply(paths);
+  }
+
+  /** The body on the one row, in a turn of its own. */
+  *#turn(): Generator<AnyRow> {
+    const turn = rowTurns.begin();
+    try {
+      yield this.#row;
+    } finally {
+      turn.end();
+    }
   }
 
   decide(condition: BoolTerm): boolean {

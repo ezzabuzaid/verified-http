@@ -9,20 +9,23 @@ export const invariants = schema.invariants({
 
 export const app = defineApp(schema);
 
-const jobs: (() => void)[] = [];
+let jobs: readonly (() => void)[] = [];
 let wake = Promise.withResolvers<void>();
 const work = async (): Promise<void> => {
   await wake.promise;
   wake = Promise.withResolvers<void>();
-  jobs.splice(0).forEach((job) => job());
+  const taken = jobs;
+  jobs = [];
+  taken.forEach((job) => job());
   return work();
 };
 void work();
 
 app.post('/ask', (c) => {
-  jobs.push(() => {
+  const job = () => {
     throw new Error('the job failed');
-  });
+  };
+  jobs = [...jobs, job];
   wake.resolve();
   return c.json({}, 200);
 });

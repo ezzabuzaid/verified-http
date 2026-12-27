@@ -35,7 +35,10 @@ void test('a variable of the app named Date is not the clock, and the global Dat
     ['/own-now', 'VIOLATED'],
     ['/own-new-date', 'VIOLATED'],
     ['/clock', 'VIOLATED'],
-    ['/own-now-in-a-row-loop', 'UNKNOWN: a loop over rows calls code other than the store'],
+    [
+      '/own-now-in-a-row-loop',
+      'UNKNOWN: a loop over rows may change only its row and what the body itself made, because the check runs the body once for all rows, but it changes the variable "called" (own-date.ts:63). Use sum() or count() for a total',
+    ],
   ]);
 });
 
@@ -201,7 +204,7 @@ void test('a filter that changes only its own variables is followed, and a write
 });
 
 // The rewriter sees no write here: a native function changes the list.
-void test('a filter that adds to a list with push is not PROVED', { todo: '#11514' }, async () => {
+void test('a filter that adds to a list with push is not PROVED', async () => {
   const check = new AppCheck(join(import.meta.dirname, 'apps/filter-writes.ts'), 1);
 
   const result = await check.check();

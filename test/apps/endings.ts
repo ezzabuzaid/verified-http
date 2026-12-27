@@ -77,17 +77,26 @@ route('/tasks/throws-http-409', () => {
 // Nobody means these errors.
 route('/tasks/reads-undefined', () => limits.daily!.most);
 route('/tasks/calls-no-function', () => (limits as unknown as { most(): number }).most());
-// A real text has the method `trim`, so a real request keeps the wrong write.
-route('/tasks/uses-what-the-checker-lacks', (task) => task.status.trim());
+// A real text has a length, so a real request keeps the wrong write.
+route('/tasks/uses-what-the-checker-lacks', (task) => task.status.length.toFixed());
 route('/tasks/throws-what-it-caught', (task) => {
   try {
-    task.status.trim();
+    task.status.length.toFixed();
   } catch (error) {
     throw error;
   }
 });
 // A real text is a text for zod, so a real request keeps the wrong write.
 route('/tasks/zod-throws', (task) => z.string().parse(task.status));
+
+// The checker reads the schema with zod, and zod fails there because this field has more than one type. A real request passes the schema and keeps the wrong write.
+app.post('/tasks/zod-throws-in-the-check', input(Id.extend({ note: z.string().nullable().optional() })), async (c) => {
+  const { id } = c.req.valid('json');
+  const task = await c.env.tasks.get(id);
+  if (!task) return c.json({}, 404);
+  await c.env.tasks.update(id, { done: task.total + 1 });
+  return c.json({}, 200);
+});
 
 // The host keeps the write of a handler that returns nothing.
 app.post('/tasks/gives-no-answer', input(Id), async (c) => {
@@ -102,7 +111,7 @@ printers.onError((_error, c) => c.json({}, 503));
 route('/throws', () => {
   throw new Error('the printer is off');
 }, printers);
-route('/uses-what-the-checker-lacks', (task) => task.status.trim(), printers);
+route('/uses-what-the-checker-lacks', (task) => task.status.length.toFixed(), printers);
 app.route('/printers', printers);
 
 // The wrong write is on the path that ends well. The other path ends with an error that nobody means.

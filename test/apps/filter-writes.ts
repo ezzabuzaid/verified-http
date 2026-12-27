@@ -187,12 +187,14 @@ app.post('/bug/where', input(Body), async (c) => {
 
 // A worker that starts with the module. Its code belongs to the run of no handler, but it works for the run that goes on.
 type Work = () => Promise<void>;
-const jobs: { readonly work: Work; readonly end: () => void }[] = [];
+let jobs: readonly { readonly work: Work; readonly end: () => void }[] = [];
 let wake = Promise.withResolvers<void>();
 const worker = async (): Promise<void> => {
   await wake.promise;
   wake = Promise.withResolvers<void>();
-  for (const { work, end } of jobs.splice(0)) {
+  const taken = jobs;
+  jobs = [];
+  for (const { work, end } of taken) {
     await work().catch(() => undefined);
     end();
   }
@@ -203,15 +205,13 @@ void worker();
 app.post('/bug/worker', input(Body), async (c) => {
   let seen = false;
   const { promise, resolve } = Promise.withResolvers<void>();
-  jobs.push({
-    work: async () => {
-      await c.env.tasks.some((row) => {
-        seen = true;
-        return row.done > 0;
-      });
-    },
-    end: resolve,
-  });
+  const work = async () => {
+    await c.env.tasks.some((row) => {
+      seen = true;
+      return row.done > 0;
+    });
+  };
+  jobs = [...jobs, { work, end: resolve }];
   wake.resolve();
   await promise;
   if (!seen) await c.env.tasks.insert({ total: 0, done: 1 });

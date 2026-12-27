@@ -1,5 +1,6 @@
 import type * as z from 'zod';
 import type { BoolTerm, Smt, Term } from '../smt/smt.ts';
+import { symbolicRecord } from '../symbolic/symbolic.ts';
 import type { Symbolic } from '../symbolic/symbolic.ts';
 import { InputShape } from './input-shape.ts';
 import type { InputField } from './input-shape.ts';
@@ -18,12 +19,12 @@ export class SymbolicRequest {
   /** The values that a handler receives from `c.req.valid('json')`. */
   read(schema: z.ZodType): Readonly<Record<string, Symbolic>> {
     this.#shape = new InputShape(schema);
-    return Object.fromEntries(
+    return symbolicRecord(
       this.#shape.fields.map((field) => {
         const symbolic = field.symbolic(this.#smt);
         this.#allowed.push(...symbolic.allowed);
         this.#terms.set(field, symbolic.term);
-        return [field.name, symbolic.value];
+        return [field.name, symbolic.value] as const;
       }),
     );
   }

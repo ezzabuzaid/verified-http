@@ -6,7 +6,7 @@ import * as z from 'zod';
 import { database, defineApp, input, integer, table, text } from '../../src/index.ts';
 
 // Each route writes a `done` that is larger than `total` and then ends in its own way, in an app that the file makes itself.
-// `trim` works on a real text. So a real request of a `/…/trims` route keeps the wrong write, whatever the error handler answers in a check run.
+// Nobody means the error of a `/…/uses-what-the-checker-lacks` route. So the checker must see it, whatever the error handler answers in a check run.
 export const schema = database({
   tasks: table({ total: integer({ min: 0, max: 1_000 }), done: integer({ min: 0, max: 1_000 }), status: text() }),
 });
@@ -31,7 +31,7 @@ const route = (path: string, on: Hono<Env>, end: (status: string) => unknown) =>
     end(task.status);
     return c.json({}, 200);
   });
-const trims = (status: string) => status.trim();
+const usesWhatTheCheckerLacks = (status: string) => status.length.toFixed();
 const throws = () => {
   throw new Error('the printer is off');
 };
@@ -44,18 +44,18 @@ app.post('/tasks', async (c) => {
 // An error handler is seen however the app gives it.
 const bracket = new Hono<Env>();
 bracket['onError'](answers500);
-route('/trims', bracket, trims);
+route('/uses-what-the-checker-lacks', bracket, usesWhatTheCheckerLacks);
 app.route('/bracket', bracket);
 
 const taken = new Hono<Env>();
 const { onError } = taken;
 onError(answers500);
-route('/trims', taken, trims);
+route('/uses-what-the-checker-lacks', taken, usesWhatTheCheckerLacks);
 app.route('/taken', taken);
 
 const based = new Hono<Env>().basePath('/based');
 based['onError'](answers500);
-route('/trims', based, trims);
+route('/uses-what-the-checker-lacks', based, usesWhatTheCheckerLacks);
 app.route('/', based);
 
 class Printers extends Hono<Env> {
@@ -65,30 +65,30 @@ class Printers extends Hono<Env> {
   }
 }
 const printers = new Printers();
-route('/trims', printers, trims);
+route('/uses-what-the-checker-lacks', printers, usesWhatTheCheckerLacks);
 app.route('/subclass', printers);
 
 // An app that is called through `fetch` answers its errors itself, also without an error handler of its own.
 const fetched = new Hono<Env>();
-route('/fetched/trims', fetched, trims);
+route('/fetched/uses-what-the-checker-lacks', fetched, usesWhatTheCheckerLacks);
 route('/fetched/throws', fetched, throws);
 route('/fetched/answers', fetched, () => {});
-app.post('/fetched/trims', (c) => fetched.fetch(c.req.raw, c.env));
+app.post('/fetched/uses-what-the-checker-lacks', (c) => fetched.fetch(c.req.raw, c.env));
 app.post('/fetched/throws', (c) => fetched.fetch(c.req.raw, c.env));
 app.post('/fetched/answers', (c) => fetched.fetch(c.req.raw, c.env));
 
 const basedFetched = new Hono<Env>().basePath('/based-fetched');
-route('/trims', basedFetched, trims);
-app.post('/based-fetched/trims', (c) => basedFetched.fetch(c.req.raw, c.env));
+route('/uses-what-the-checker-lacks', basedFetched, usesWhatTheCheckerLacks);
+app.post('/based-fetched/uses-what-the-checker-lacks', (c) => basedFetched.fetch(c.req.raw, c.env));
 
 const mounted = new Hono<Env>();
-route('/trims', mounted, trims);
+route('/uses-what-the-checker-lacks', mounted, usesWhatTheCheckerLacks);
 app.post('/mounted/*', mount(mounted.fetch, (c) => c.env));
-app.post('/mounted/trims', (c) => c.notFound());
+app.post('/mounted/uses-what-the-checker-lacks', (c) => c.notFound());
 
 const made = createFactory<Env>().createApp();
-route('/factory/trims', made, trims);
-app.post('/factory/trims', (c) => made.fetch(c.req.raw, c.env));
+route('/factory/uses-what-the-checker-lacks', made, usesWhatTheCheckerLacks);
+app.post('/factory/uses-what-the-checker-lacks', (c) => made.fetch(c.req.raw, c.env));
 
 // An app under `route` that has no error handler gives its errors to the app above it. This one answers 409, so the wrong write stays.
 const above = new Hono<Env>();

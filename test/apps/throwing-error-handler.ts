@@ -34,6 +34,7 @@ app.post('/uses-what-the-checker-lacks', input(Id), async (c) => {
   const task = await c.env.tasks.get(id);
   if (!task) return c.json({}, 404);
   await c.env.tasks.update(id, { total: 0, done: 1 });
-  task.status.trim();
+  // A real text has a length, so a real request keeps the wrong write.
+  task.status.length.toFixed();
   return c.json({}, 200);
 });

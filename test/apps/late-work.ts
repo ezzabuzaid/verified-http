@@ -18,8 +18,22 @@ const Payment = z.object({ id: z.int32().min(1), amount: z.int32().min(1).max(5)
 const later = async () => {
   for (let turn = 0; turn < 12; turn += 1) await null;
 };
-const after = (milliseconds: number) => new Promise<void>((resolve) => AbortSignal.timeout(milliseconds).addEventListener('abort', () => resolve()));
 const never = new Promise<void>(() => undefined);
+
+const timer = (milliseconds: number) => new Promise<void>((resolve) => AbortSignal.timeout(milliseconds).addEventListener('abort', () => resolve()));
+/** The checker refuses a timer that a handler starts. So the module starts them, one after the other, and a handler waits for the one that runs. */
+const timers = (milliseconds: number) => {
+  let running = timer(milliseconds);
+  const goOn = async (): Promise<void> => {
+    await running;
+    running = timer(milliseconds);
+    return goOn();
+  };
+  void goOn();
+  return () => running;
+};
+const afterUpTo5 = timers(5);
+const afterUpTo15 = timers(15);
 
 app.post('/carts', async (c) => {
   await c.env.carts.insert({ spent: 0, total: 0 });
@@ -46,7 +60,7 @@ app.post('/pay/late-write-after-5-ms', input(Payment), async (c) => {
   const { id } = c.req.valid('json');
   if (!(await c.env.carts.get(id))) return c.json({}, 404);
   await c.env.carts.update(id, { spent: 1 });
-  void after(5).then(() => c.env.carts.update(id, { total: 1 })).catch(() => undefined);
+  void afterUpTo5().then(() => c.env.carts.update(id, { total: 1 })).catch(() => undefined);
   return c.json({}, 200);
 });
 
@@ -54,7 +68,7 @@ app.post('/pay/late-write-after-15-ms', input(Payment), async (c) => {
   const { id } = c.req.valid('json');
   if (!(await c.env.carts.get(id))) return c.json({}, 404);
   await c.env.carts.update(id, { spent: 1 });
-  void after(15).then(() => c.env.carts.update(id, { total: 1 })).catch(() => undefined);
+  void afterUpTo15().then(() => c.env.carts.update(id, { total: 1 })).catch(() => undefined);
   return c.json({}, 200);
 });
 

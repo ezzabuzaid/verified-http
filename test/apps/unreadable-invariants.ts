@@ -17,7 +17,8 @@ export const invariants = schema.invariants({
         return true;
       }
     }),
-  'with a method of a text': (db) => db.tasks.every((task) => task.status.trim() !== '' && task.done <= task.total),
+  // A real text has a length, and the text of the checker has none.
+  'with the length of a text': (db) => db.tasks.every((task) => task.status.length.toFixed() !== '' && task.done <= task.total),
 });
 
 export const app = defineApp(schema);

@@ -1,17 +1,27 @@
+import { types } from 'node:util';
 import { RowSweep } from '../store/symbolic/row-sweep.ts';
-import type { LoopFacts } from '../store/symbolic/row-sweep.ts';
 import { assertUsable, asSymbolic } from '../symbolic/symbolic.ts';
 import type { Side, Symbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
 import { appErrors } from './app-errors.ts';
+import { callGuard, Deciding, Listed, Unfollowed, Working } from './call-guard.ts';
+import type { CallGuard, Outcome } from './call-guard.ts';
+import type { Reading } from './callback-functions.ts';
+import { Callee } from './callee.ts';
+import { errorClasses } from './contents.ts';
 import { executions, OpenRun, refuse } from './execution.ts';
 import type { Executions } from './execution.ts';
 import { honoApps } from './hono-apps.ts';
 import { replayBudget, replayClock } from './manual-clock.ts';
 import type { ManualClock, StepBudget } from './manual-clock.ts';
+import { ownObjects } from './own-objects.ts';
+import { promiseFunctions } from './promise-functions.ts';
+import type { PromiseFunctions } from './promise-functions.ts';
 import { requestGuard } from './request-guard.ts';
+import { rowTurns } from './row-turns.ts';
+import type { RowTurn } from './row-turns.ts';
 
 type Binary = (left: any, right: any) => unknown;
 
@@ -31,6 +41,23 @@ const PLAIN: Readonly<Record<string, Binary>> = {
   '==': (left, right) => left == right,
   '!=': (left, right) => left != right,
 };
+
+const errors: ReadonlySet<unknown> = new Set(errorClasses);
+
+const thenOf = Promise.prototype.then;
+
+/**
+ * Handles the failure of each promise that a refused call got, such as the `work` of `work.catch(…)` or of `Promise.all([work])`.
+ * The refused call would have handled it. Without this, Node.js reports a failure that nothing handles, and in code of the module that ends the whole check.
+ */
+function handleFailures(values: readonly unknown[]): void {
+  for (const value of values) if (types.isPromise(value)) void Reflect.apply(thenOf, value, [undefined, () => {}]);
+}
+
+/** What stands before the arguments: `a.b` of `a.b(…)`. */
+function calleeOf(text: string): string {
+  return text.slice(0, Math.max(text.lastIndexOf('('), text.lastIndexOf('`…`')));
+}
 
 /** The operators that give a new whole number. JavaScript rounds it when it is too large. */
 const ROUNDING = new Set(['+', '-', '*']);
@@ -79,14 +106,18 @@ export class Operators {
   readonly #executions: Executions;
   readonly #clock: ManualClock;
   readonly #budget: StepBudget;
+  readonly #guard: CallGuard;
+  readonly #promises: PromiseFunctions;
   readonly #outside = new WeakSet<object>();
-  /** The left side that `goesOn` stopped at. `kept` is the very next call, so one place is enough. */
+  /** The left side that `goesOn` stopped at, or the value that `isMissing` looked at. `kept` is the very next call, so one place is enough. */
   #kept: unknown;
 
-  constructor(runs: Executions, clock: ManualClock, budget: StepBudget) {
+  constructor(runs: Executions, clock: ManualClock, budget: StepBudget, guard: CallGuard, promises: PromiseFunctions) {
     this.#executions = runs;
     this.#clock = clock;
     this.#budget = budget;
+    this.#guard = guard;
+    this.#promises = promises;
   }
 
   op(operator: string, left: unknown, right: unknown): unknown {
@@ -185,6 +216,27 @@ export class Operators {
     this.#executions.write(write);
   }
 
+  /** The turn of a loop over rows that runs now. It stands at the start of a function or of a body that has a variable, so it is the turn that made the variable. */
+  turn(): RowTurn | undefined {
+    return rowTurns.current();
+  }
+
+  /**
+   * Stands in front of a write to a variable that can be older than the turn of a loop over rows: `count += 1` is `($.changes('changes the variable "count"', turn), count = …)`.
+   * @param madeIn the turn that made the variable. Nothing stands for a variable that no turn made, or whose turn is not known.
+   */
+  changes(write: string, madeIn?: RowTurn): void {
+    const turn = rowTurns.current();
+    if (turn && madeIn !== turn) this.#executions.changeOutsideTurn(write);
+  }
+
+  /** The object of a property or an element that is written: `o.a = 1` is `$.changed('changes the property "a"', o).a = 1`. In a loop over rows only the turn that made the object may change it. */
+  changed<Value>(write: string, object: Value): Value {
+    const turn = rowTurns.current();
+    if (turn && !ownObjects.isMadeIn(turn, object)) this.#executions.changeOutsideTurn(write);
+    return object;
+  }
+
   /** The condition of an `if`, a `? :` or a loop. */
   branch(condition: unknown): boolean {
     this.#usable(condition);
@@ -193,8 +245,8 @@ export class Operators {
   }
 
   /** The thing that a `for…of` loop reads. */
-  iterate(iterable: unknown, facts: LoopFacts): unknown {
-    return iterable instanceof RowSweep ? iterable.rows(facts) : iterable;
+  iterate(iterable: unknown): unknown {
+    return iterable instanceof RowSweep ? iterable.rows() : iterable;
   }
 
   /** One step of a `while`, `for` or `do` loop. */
@@ -213,8 +265,140 @@ export class Operators {
     requestGuard.enter(received);
   }
 
-  /** `new X(…)` or `Error(…)`: gives the value, remembers an error as one that the app made, and watches a Hono app. */
-  made(value: unknown): unknown {
+  /** The function `f` of the call `f(…)`. */
+  callee(called: unknown): Callee {
+    return new Callee(called, undefined, undefined);
+  }
+
+  /** The function and the receiver of the call `o.m(…)` or `o[k](…)`. */
+  method(receiver: any, key: any): Callee {
+    return new Callee(receiver[key], receiver, key);
+  }
+
+  /** The function and the receiver of the call `o.#m(…)`. Only the code of the class can read it. */
+  privateMethod<Receiver>(receiver: Receiver, read: (receiver: Receiver) => unknown): Callee {
+    return new Callee(read(receiver), receiver, undefined);
+  }
+
+  /** The function of the call `super.m(…)`. Its receiver is `this`. */
+  superMethod(receiver: unknown, called: unknown): Callee {
+    return new Callee(called, receiver, undefined);
+  }
+
+  /**
+   * A call of the app: `o.m(a)` is `call('o.m(…)', method(o, 'm'), [a])`.
+   * @param text the call as the user wrote it. A reason names it.
+   */
+  call(text: string, callee: Callee, parameters: readonly unknown[]): unknown {
+    const { called, receiver } = callee;
+    let given = parameters;
+    // A stand-in for something outside the app refuses for itself, and names what it stands for.
+    if (this.#executions.followed() && !this.#isOutside(called)) {
+      const outcome = this.#guard.call(text, callee, parameters);
+      try {
+        this.#follow(text, outcome);
+      } catch (error) {
+        handleFailures([receiver, ...parameters.flat()]);
+        throw error;
+      }
+      if (outcome instanceof Deciding) given = this.#decided(outcome.reads, parameters);
+    }
+    if (typeof called !== 'function') throw new TypeError(`${calleeOf(text)} is not a function`);
+    const value = rowTurns.keep(() => this.#promises.call(called, receiver, given));
+    ownObjects.result(called, value);
+    return errors.has(called) ? this.#remembered(value) : value;
+  }
+
+  /** `new X(a)` is `construct('new X(…)', X, [a])`. */
+  construct(text: string, called: unknown, parameters: readonly unknown[]): unknown {
+    if (this.#executions.followed() && !this.#isOutside(called)) this.#follow(text, this.#guard.construct(text, called, parameters));
+    if (typeof called !== 'function') throw new TypeError(`${calleeOf(text).replace('new ', '')} is not a constructor`);
+    if (called === Promise) return this.#promises.construct(parameters);
+    const value: unknown = Reflect.construct(called, parameters);
+    ownObjects.result(called, value);
+    return this.#remembered(value);
+  }
+
+  /** A list or an object that code in a function writes out: `[a, b]` is `made([a, b])`. */
+  made<Value>(value: Value): Value {
+    ownObjects.add(value);
+    return value;
+  }
+
+  /**
+   * The arguments of a function that reads each result of its callback, such as `filter`, with a callback whose results are known.
+   * JavaScript takes any object for true, so an unknown result must be decided before JavaScript reads it: each answer is a path of its own, as in an `if`.
+   */
+  #decided(reads: Reading, [callback, ...rest]: readonly unknown[]): readonly unknown[] {
+    const operators = this;
+    const decided = function (this: unknown, ...all: unknown[]): unknown {
+      return operators.#read(reads, typeof callback === 'function' ? Reflect.apply(callback, this, all) : callback);
+    };
+    return [decided, ...rest];
+  }
+
+  #read(reads: Reading, result: unknown): unknown {
+    if (reads === 'a condition') return this.branch(result);
+    if (reads === 'a list') return result instanceof RowSweep ? refuse('flatMap() takes the rows of where() apart, and their number is not known') : result;
+    return this.#order(result);
+  }
+
+  /** What the comparer of a sort gave. Of an unknown number only the sign is decided, because a sort reads nothing else. */
+  #order(result: unknown): unknown {
+    if (!asSymbolic(result)) {
+      if (typeof result === 'number' || result === undefined) return result;
+      // JavaScript makes a number of anything else. With a `valueOf` of the app that number can be an unknown one, and only JavaScript would see it.
+      return refuse(`the comparer of a sort must give a number, but it gives ${result === null ? 'null' : `a value of the type "${typeof result}"`}${this.#executions.place()}`);
+    }
+    if (this.branch(this.op('<', result, 0))) return -1;
+    return this.branch(this.op('>', result, 0)) ? 1 : 0;
+  }
+
+  /**
+   * The arguments of `super(…)`. Only the constructor itself can call it: `super(a)` is `super(...parent('super(…)', new.target, [a]))`.
+   * @param made the class behind `new`
+   */
+  parent(text: string, made: Function, parameters: readonly unknown[]): readonly unknown[] {
+    if (this.#executions.followed()) this.#follow(text, this.#guard.parent(text, made, parameters));
+    return parameters;
+  }
+
+  /** The arguments of the function of a tagged template. JavaScript makes the first one, once for each place in the code. */
+  strings(strings: TemplateStringsArray, ...values: unknown[]): readonly unknown[] {
+    return [strings, ...values];
+  }
+
+  /** The file of an `import(…)`. Its module could do anything, so only code that no run goes through may load one. */
+  imported(text: string, specifier: unknown): unknown {
+    if (this.#executions.followed()) this.#follow(text, new Unfollowed(text));
+    return specifier;
+  }
+
+  /** Whether an optional chain such as `a?.b()` ends at this value. When it goes on, `kept` gives the value: `isMissing(a) ? undefined : call('a?.b()', method(kept(), 'b'), [])`. */
+  isMissing(value: unknown): boolean {
+    this.#kept = value;
+    return value === undefined || value === null;
+  }
+
+  /** Whether the optional call `o.m?.(…)` calls nothing. A value of the checker lacks the methods of the value that it stands for, so there the call is refused. */
+  isMissingCallee(text: string, callee: Callee): boolean {
+    this.#kept = callee;
+    const isMissing = callee.called === undefined || callee.called === null;
+    if (isMissing && this.#executions.followed()) this.#follow(text, this.#guard.call(text, callee, []));
+    return isMissing;
+  }
+
+  /** Acts on what the guard says about a call. */
+  #follow(text: string, outcome: Outcome): void {
+    if (outcome instanceof Unfollowed) this.#executions.refuse(`the call of ${outcome.call}${this.#executions.place()}: the checker has no model for it`);
+    const code = this.#executions.followed();
+    if (!code) return;
+    if ((outcome instanceof Listed || outcome instanceof Deciding) && outcome.changes) this.#executions.change(code, `calls ${text}, which changes ${outcome.changes}`);
+    if (outcome instanceof Working) this.#executions.change(code, `calls ${text}, which starts or ends work that can go on after it`);
+  }
+
+  /** Remembers an error as one that the app made, and watches a Hono app. */
+  #remembered(value: unknown): unknown {
     appErrors.made(value);
     honoApps.watch(value);
     return value;
@@ -279,8 +463,13 @@ export class Operators {
   #usable(value: unknown): void {
     if (asSymbolic(value)) this.#executions.useValue();
     assertUsable(value);
-    if ((typeof value === 'object' || typeof value === 'function') && value !== null && this.#outside.has(value)) refuse('the handler uses a value from outside the store');
+    if (this.#isOutside(value)) refuse('the handler uses a value from outside the store');
+  }
+
+  /** Whether a value stands for something outside the app. */
+  #isOutside(value: unknown): boolean {
+    return (typeof value === 'object' || typeof value === 'function') && value !== null && this.#outside.has(value);
   }
 }
 
-export const operators = new Operators(executions, replayClock, replayBudget);
+export const operators = new Operators(executions, replayClock, replayBudget, callGuard, promiseFunctions);
