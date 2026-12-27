@@ -65,6 +65,7 @@ export class Execution {
   readonly #context: BoolTerm[] = [];
   #plain = 0;
   #fuel = 1_000;
+  #calls = 1_000;
 
   constructor(smt: Smt, decisions: Decisions, clock: IntTerm) {
     this.smt = smt;
@@ -125,6 +126,12 @@ export class Execution {
   tick(): void {
     this.#fuel -= 1;
     if (this.#fuel < 0) this.giveUp('a loop ran for more than 1,000 steps');
+  }
+
+  /** The entry of one function of the app. The calls have their own limit, so a loop that is short enough may call a function in each turn. */
+  enter(): void {
+    this.#calls -= 1;
+    if (this.#calls < 0) this.giveUp('the app called its functions more than 1,000 times in one run, as a deep or endless recursion does');
   }
 
   failed(error: unknown): void {

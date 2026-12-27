@@ -115,6 +115,11 @@ export class Operators {
     else this.#budget.spend();
   }
 
+  /** The entry of a function of the app. Only a check run counts it: the functions of a file also run while it loads, and an invariant is a function too. */
+  enter(): void {
+    this.#executions.current()?.enter();
+  }
+
   /** `Date.now()`: any moment in a check run, the replay clock in a replay. */
   now(): unknown {
     const execution = this.#executions.current();

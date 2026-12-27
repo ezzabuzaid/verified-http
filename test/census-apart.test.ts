@@ -11,7 +11,7 @@ const run = promisify(execFile);
 const judge = ['--max-old-space-size=512', join(import.meta.dirname, 'census/judge-apart.ts')];
 const limits = { timeout: 60_000, killSignal: 'SIGKILL' } as const;
 
-test('census: a recursion that a symbolic value never ends gets an answer, and is not SILENT', { todo: '#11514' }, async () => {
+test('census: a recursion that a symbolic value never ends gets an answer, and is not SILENT', async () => {
   const { stdout } = await run(process.execPath, [...judge, 'a recursion that the symbolic value never ends'], limits);
 
   assert.match(stdout, /^0 of 1 constructs are wrong/);

@@ -28,6 +28,12 @@ function boundNames(name: ts.BindingName): string[] {
   return name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : boundNames(element.name)));
 }
 
+/** Whether an expression itself calls something. The calls inside a function or a class in it do not count: they belong to that function. */
+function makesCall(node: ts.Node): boolean {
+  if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+  return ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node) || (ts.forEachChild(node, makesCall) ?? false);
+}
+
 /** Rewrites one file. It keeps the parameters of the functions around the current node. */
 class FileRewrite {
   readonly #context: ts.TransformationContext;
@@ -45,8 +51,30 @@ class FileRewrite {
     if (ts.isFunctionLike(original)) this.#parameters.push(original.parameters.flatMap((parameter) => boundNames(parameter.name)));
     const node = ts.visitEachChild(original, this.visit, this.#context);
     if (ts.isFunctionLike(original)) this.#parameters.pop();
-    return this.#rewritten(original, node);
+    return this.#counted(original, this.#rewritten(original, node));
   };
+
+  /**
+   * Counts the entry of each function at the start of its body.
+   * The default value of a parameter and the first value of a class field run before any body, so a recursion through one never reaches a count there.
+   * Each of them that makes a call counts as a function of its own.
+   */
+  #counted(original: ts.Node, node: ts.Node): ts.Node {
+    const f = this.#factory;
+    if (ts.isBlock(node) && ts.isFunctionLike(original.parent)) return f.updateBlock(node, [f.createExpressionStatement(this.#entry()), ...node.statements]);
+    if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
+      return f.updateArrowFunction(node, node.modifiers, node.typeParameters, node.parameters, node.type, node.equalsGreaterThanToken, this.#entering(node.body));
+    }
+    const runsBeforeBody =
+      ts.isParameter(original) ||
+      ts.isPropertyDeclaration(original) ||
+      (ts.isBindingElement(original) && ts.isParameter(ts.walkUpBindingElementsAndPatterns(original)));
+    if (!runsBeforeBody || !original.initializer || !makesCall(original.initializer)) return node;
+    if (ts.isParameter(node) && node.initializer) return f.updateParameterDeclaration(node, node.modifiers, node.dotDotDotToken, node.name, node.questionToken, node.type, this.#entering(node.initializer));
+    if (ts.isPropertyDeclaration(node) && node.initializer) return f.updatePropertyDeclaration(node, node.modifiers, node.name, node.questionToken ?? node.exclamationToken, node.type, this.#entering(node.initializer));
+    if (ts.isBindingElement(node) && node.initializer) return f.updateBindingElement(node, node.dotDotDotToken, node.propertyName, node.name, this.#entering(node.initializer));
+    return node;
+  }
 
   #rewritten(original: ts.Node, node: ts.Node): ts.Node {
     const f = this.#factory;
@@ -155,6 +183,16 @@ class FileRewrite {
     return this.#factory.createArrowFunction(undefined, undefined, [], undefined, undefined, expression);
   }
 
+  /** `$calls.enter()`. A function can have a `$` of its own, and the entry must count there too, so it goes through a second name. */
+  #entry(): ts.CallExpression {
+    return this.#factory.createCallExpression(this.#factory.createPropertyAccessExpression(this.#factory.createIdentifier('$calls'), 'enter'), undefined, []);
+  }
+
+  /** `($calls.enter(), expression)`: an expression that runs as a function does, with its entry counted first. */
+  #entering(expression: ts.Expression): ts.Expression {
+    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#entry(), expression));
+  }
+
   /** The body of a loop, with one step counted at its start. */
   #ticking(body: ts.Statement): ts.Statement {
     const tick = this.#factory.createExpressionStatement(this.#call('tick', []));
@@ -164,6 +202,7 @@ class FileRewrite {
 
 /**
  * Rewrites the source of an app so that its operators and conditions go through `$`.
+ * It also counts each step of a loop and each entry of a function, so that code without an end ends the run.
  * The result is plain JavaScript that also runs on plain values, where `$` does what the operator did.
  */
 export class Rewriter {
@@ -180,6 +219,6 @@ export class Rewriter {
     if (!transformed) throw new TypeError(`could not rewrite ${fileName}`);
     const typed = ts.createPrinter().printFile(transformed);
     const plain = ts.transpileModule(typed, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, verbatimModuleSyntax: true } }).outputText;
-    return `import { operators as $ } from ${JSON.stringify(this.#operatorsUrl)};\n${plain}`;
+    return `import { operators as $, operators as $calls } from ${JSON.stringify(this.#operatorsUrl)};\n${plain}`;
   }
 }
