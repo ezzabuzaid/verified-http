@@ -1,8 +1,8 @@
 import { Decisions, Execution, executions } from '../../src/check/execution.ts';
 import { Refusal } from '../../src/check/refusal.ts';
 import { Thrown } from '../../src/interpreter/completion.ts';
+import { callFunction } from '../../src/interpreter/functions.ts';
 import { readHandler } from '../../src/interpreter/reader.ts';
-import { callFunction } from '../../src/interpreter/statements.ts';
 import type { Smt } from '../../src/smt/smt.ts';
 import { asSymbolic } from '../../src/symbolic/symbolic.ts';
 

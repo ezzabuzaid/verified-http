@@ -97,9 +97,20 @@ function equality(operator: EqualityOperator, left: unknown, right: unknown): Mo
   return hasModel ? quiet(() => applied(operator, left, right)) : undefined;
 }
 
+/** A text that a loop doubles soon has no room in the host. JavaScript throws there, at a length that depends on the engine. */
+const LONGEST_TEXT = 1_000_000;
+
+/** The length of a text, and 0 for any other value. */
+function textLength(value: unknown): number {
+  return typeof value === 'string' ? value.length : 0;
+}
+
 /** `+`, `-`, `*`, `/`, `%`, `<`, `<=`, `>` and `>=`. */
 function computation(operator: ArithmeticOperator | ComparisonOperator, left: unknown, right: unknown): Model | undefined {
-  if (isPrimitive(left) && isPrimitive(right)) return quiet(() => ON_KNOWN[operator](left, right));
+  if (isPrimitive(left) && isPrimitive(right)) {
+    if (operator === '+' && textLength(left) + textLength(right) > LONGEST_TEXT) return undefined;
+    return quiet(() => ON_KNOWN[operator](left, right));
+  }
   const isComparison = COMPARISONS.has(operator);
   // The text of a date depends on the time zone of the machine, so `+` has no model.
   if (areDates(left, right)) {
@@ -177,6 +188,13 @@ export function isMissing(value: unknown, line: Line): boolean {
   use(value);
   if (asSymbolic(value)) return refuseOn('??', value, line);
   return value === undefined || value === null;
+}
+
+/** Whether a default takes the place of a value: `{ a = 1 }` or `(a = 1) => …`. JavaScript uses it for `undefined` only, and an unknown value can be a field that a request left out. */
+export function needsDefault(value: unknown, line: Line): boolean {
+  use(value);
+  if (asSymbolic(value)) return refuse(`the interpreter does not know whether ${kindOf(value)} is there, so it cannot use a default${line.describe()}`);
+  return value === undefined;
 }
 
 /** `left && right` or `left || right` as one condition. Gives nothing when the right side is no condition: then the result is not one either. */

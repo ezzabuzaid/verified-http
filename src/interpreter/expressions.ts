@@ -1,15 +1,41 @@
 import { refuse } from '../check/execution.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
+import { isAppFunction, makeFunctionOf } from './functions.ts';
 import { binary, binaryModel, isMissing, joined, unary, unaryModel } from './operators.ts';
+import { assigning, destinationOf } from './patterns.ts';
+import type { Destination } from './patterns.ts';
+import { deleteProperty, elementsOf, entriesOf, foreseeProperty, hasProperty, makeList, makeObject, propertyName, readProperty, writeProperty } from './properties.ts';
 import type { Scope } from './scope.ts';
-import type { Expression, Logical, Name } from './tree.ts';
+import type { Call, Expression, Logical, LogicalAssignment, LogicalOperator, Member, Name, Property, Spread, Update } from './tree.ts';
 import { truth } from './values.ts';
 
-function readName({ name, line }: Name, scope: Scope): unknown {
-  const cell = scope.find(name);
-  if (cell) return cell.read();
-  if (name === 'undefined') return undefined;
+/**
+ * A variable or a property that is read or written: the reference of the ECMAScript specification.
+ * Its object and its name were evaluated once, when the place was made. A read or a write does not evaluate them again.
+ */
+interface Place extends Destination {
+  read(): unknown;
+}
+
+/** The place that a name or a property stands for. The object and the name in it run now. */
+export function placeOf(target: Name | Member, scope: Scope): Place {
+  if (target.kind === 'name') return scope.find(target.name) ?? unknownName(target);
+  const object = evaluate(target.object, scope);
+  const name = evaluate(target.name, scope);
+  return {
+    read: () => readProperty(object, name, target.line),
+    write: (value) => writeProperty(object, name, value, target.line),
+  };
+}
+
+function unknownName({ name, line }: Name): never {
   return refuse(`the interpreter does not know the name "${name}"${line.describe()}`);
+}
+
+function readName(name: Name, scope: Scope): unknown {
+  const cell = scope.find(name.name);
+  if (cell) return cell.read();
+  return name.name === 'undefined' ? undefined : unknownName(name);
 }
 
 /** A value that is known to be there, `undefined` too. */
@@ -19,8 +45,7 @@ interface Foreseen {
 
 /**
  * The value of an expression that JavaScript may not run on this path. Gives nothing when its evaluation could be seen:
- * when it would take a decision, throw, be refused, or add something that a proof must show.
- * A kind of expression that is not here is never quiet.
+ * when it would take a decision, throw, be refused, change something, or add something that a proof must show.
  */
 function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
   switch (expression.kind) {
@@ -30,6 +55,11 @@ function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
       const cell = scope.find(expression.name);
       if (cell) return cell.isReady ? { value: cell.read() } : undefined;
       return expression.name === 'undefined' ? { value: undefined } : undefined;
+    }
+    case 'member': {
+      const object = foresee(expression.object, scope);
+      const name = object && foresee(expression.name, scope);
+      return name && foreseeProperty(object.value, name.value);
     }
     case 'unary': {
       const operand = foresee(expression.operand, scope);
@@ -47,6 +77,17 @@ function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
       return left?.value instanceof SymbolicBoolean ? foreseeJoined(expression, left.value, scope) : undefined;
     }
     case 'conditional':
+    case 'list':
+    case 'object':
+    case 'call':
+    case 'function':
+    case 'assignment':
+    case 'compound assignment':
+    case 'logical assignment':
+    case 'update':
+    case 'sequence':
+    case 'delete':
+    case 'in':
       return undefined;
   }
 }
@@ -59,16 +100,73 @@ function foreseeJoined({ operator, right }: Logical, left: SymbolicBoolean, scop
   return condition === undefined ? undefined : { value: condition };
 }
 
+/** What the left side of a logical operator says: the right side runs, or the left side gives the result. */
+type LeftSide = { readonly goesOn: true } | { readonly goesOn: false; readonly value: unknown };
+
+/** Takes a decision when the left side is an unknown condition. */
+function askLeftSide(operator: LogicalOperator, value: unknown, { line }: Logical | LogicalAssignment): LeftSide {
+  if (operator === '??') return isMissing(value, line) ? { goesOn: true } : { goesOn: false, value };
+  const holds = truth(value, line);
+  if (holds === (operator === '&&')) return { goesOn: true };
+  // On its path a decided condition is plain true or false, so nothing asks it again. Any other value stays what it is.
+  return { goesOn: false, value: value instanceof SymbolicBoolean ? holds : value };
+}
+
 function evaluateLogical(expression: Logical, scope: Scope): unknown {
-  const { operator, left, right, line } = expression;
-  const value = evaluate(left, scope);
-  if (operator === '??') return isMissing(value, line) ? evaluate(right, scope) : value;
+  const value = evaluate(expression.left, scope);
   const both = value instanceof SymbolicBoolean ? foreseeJoined(expression, value, scope) : undefined;
   if (both) return both.value;
-  const holds = truth(value, line);
-  if (holds === (operator === '&&')) return evaluate(right, scope);
-  // On its path a decided condition is plain true or false, so nothing asks it again. Any other value stays what it is.
-  return value instanceof SymbolicBoolean ? holds : value;
+  const left = askLeftSide(expression.operator, value, expression);
+  return left.goesOn ? evaluate(expression.right, scope) : left.value;
+}
+
+function evaluateLogicalAssignment(expression: LogicalAssignment, scope: Scope): unknown {
+  const place = placeOf(expression.target, scope);
+  const old = askLeftSide(expression.operator, place.read(), expression);
+  if (!old.goesOn) return old.value;
+  const value = evaluate(expression.value, scope);
+  place.write(value);
+  return value;
+}
+
+function evaluateUpdate({ operator, gives, target, line }: Update, scope: Scope): unknown {
+  const place = placeOf(target, scope);
+  // JavaScript makes a number of the old value first, so `a++` gives 5 for the text '5'.
+  const old = unary('+', place.read(), line);
+  const value = binary(operator, old, 1, line);
+  place.write(value);
+  return gives === 'new' ? value : old;
+}
+
+/** The elements of a list or the arguments of a call, from left to right. */
+function* valuesOf(parts: readonly (Expression | Spread)[], scope: Scope): Generator<unknown> {
+  for (const part of parts) {
+    if (part.kind === 'spread') yield* elementsOf(evaluate(part.value, scope), part.line);
+    else yield evaluate(part, scope);
+  }
+}
+
+function* entriesIn(parts: readonly (Property | Spread)[], scope: Scope): Generator<readonly [string, unknown]> {
+  for (const part of parts) {
+    if (part.kind === 'spread') yield* entriesOf(evaluate(part.value, scope), part.line);
+    else yield [propertyName(evaluate(part.name, scope), part.line), evaluate(part.value, scope)];
+  }
+}
+
+/** The function of a call as a reason names it: `orders.list`. */
+function describeCallee(callee: Expression): string {
+  if (callee.kind === 'name') return callee.name;
+  if (callee.kind === 'call') return `${describeCallee(callee.callee)}(…)`;
+  if (callee.kind !== 'member') return '(…)';
+  const object = describeCallee(callee.object);
+  return callee.name.kind === 'literal' ? `${object}.${String(callee.name.value)}` : `${object}[…]`;
+}
+
+function evaluateCall({ callee, values, line }: Call, scope: Scope): unknown {
+  const called = evaluate(callee, scope);
+  const given = makeList(valuesOf(values, scope), line);
+  if (!isAppFunction(called)) return refuse(`the interpreter does not call "${describeCallee(callee)}", which is no function of the app${line.describe()}`);
+  return called(...given);
 }
 
 /** The value of an expression. Its parts run from left to right, as in JavaScript. */
@@ -87,6 +185,42 @@ export function evaluate(expression: Expression, scope: Scope): unknown {
     case 'conditional': {
       const branch = truth(evaluate(expression.condition, scope), expression.line) ? expression.whenTrue : expression.whenFalse;
       return evaluate(branch, scope);
+    }
+    case 'list':
+      return makeList(valuesOf(expression.elements, scope), expression.line);
+    case 'object':
+      return makeObject(entriesIn(expression.parts, scope));
+    case 'member':
+      return readProperty(evaluate(expression.object, scope), evaluate(expression.name, scope), expression.line);
+    case 'call':
+      return evaluateCall(expression, scope);
+    case 'function':
+      return makeFunctionOf(expression, scope);
+    case 'assignment': {
+      const destination = destinationOf(expression.target, scope, assigning(scope));
+      const value = evaluate(expression.value, scope);
+      destination.write(value);
+      return value;
+    }
+    case 'compound assignment': {
+      const place = placeOf(expression.target, scope);
+      const old = place.read();
+      const value = binary(expression.operator, old, evaluate(expression.value, scope), expression.line);
+      place.write(value);
+      return value;
+    }
+    case 'logical assignment':
+      return evaluateLogicalAssignment(expression, scope);
+    case 'update':
+      return evaluateUpdate(expression, scope);
+    case 'sequence':
+      evaluate(expression.first, scope);
+      return evaluate(expression.second, scope);
+    case 'delete':
+      return deleteProperty(evaluate(expression.target.object, scope), evaluate(expression.target.name, scope), expression.line);
+    case 'in': {
+      const name = evaluate(expression.name, scope);
+      return hasProperty(evaluate(expression.object, scope), name, expression.line);
     }
   }
 }

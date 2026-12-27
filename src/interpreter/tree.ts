@@ -66,10 +66,156 @@ export interface Conditional extends Located {
   readonly whenFalse: Expression;
 }
 
-export type Expression = Literal | Name | Binary | Logical | Unary | Conditional;
+/** `...value` in a list, in an object or between the arguments of a call. */
+export interface Spread extends Located {
+  readonly kind: 'spread';
+  readonly value: Expression;
+}
+
+/** `[a, ...b]`. */
+export interface List extends Located {
+  readonly kind: 'list';
+  readonly elements: readonly (Expression | Spread)[];
+}
+
+export interface Property extends Located {
+  readonly kind: 'property';
+  /** What gives the name: a literal, or the expression in the brackets. */
+  readonly name: Expression;
+  readonly value: Expression;
+}
+
+/** `{ a, b: 1, [c]: 2, ...d }`. */
+export interface ObjectLiteral extends Located {
+  readonly kind: 'object';
+  readonly parts: readonly (Property | Spread)[];
+}
+
+/** `object.name` or `object[name]`. */
+export interface Member extends Located {
+  readonly kind: 'member';
+  readonly object: Expression;
+  readonly name: Expression;
+}
+
+export interface Call extends Located {
+  readonly kind: 'call';
+  readonly callee: Expression;
+  readonly values: readonly (Expression | Spread)[];
+}
+
+/** An arrow, or a function that stands as a value. Only the second can have a name. */
+export interface FunctionExpression extends Located {
+  readonly kind: 'function';
+  readonly name: string | undefined;
+  readonly function: FunctionTree;
+}
+
+/** `target = value`, where the target can be a pattern. */
+export interface Assignment extends Located {
+  readonly kind: 'assignment';
+  readonly target: Pattern<Name | Member>;
+  readonly value: Expression;
+}
+
+/** `target += value`. */
+export interface CompoundAssignment extends Located {
+  readonly kind: 'compound assignment';
+  readonly operator: ArithmeticOperator;
+  readonly target: Name | Member;
+  readonly value: Expression;
+}
+
+/** `target ||= value`, where the old value says whether the right side runs. */
+export interface LogicalAssignment extends Located {
+  readonly kind: 'logical assignment';
+  readonly operator: LogicalOperator;
+  readonly target: Name | Member;
+  readonly value: Expression;
+}
+
+/** `target++` or `--target`. */
+export interface Update extends Located {
+  readonly kind: 'update';
+  readonly operator: '+' | '-';
+  /** The result is the new value for `++a`, and the old number for `a++`. */
+  readonly gives: 'new' | 'old';
+  readonly target: Name | Member;
+}
+
+/** `first, second`. */
+export interface Sequence extends Located {
+  readonly kind: 'sequence';
+  readonly first: Expression;
+  readonly second: Expression;
+}
+
+export interface Delete extends Located {
+  readonly kind: 'delete';
+  readonly target: Member;
+}
+
+/** `name in object`. */
+export interface In extends Located {
+  readonly kind: 'in';
+  readonly name: Expression;
+  readonly object: Expression;
+}
+
+export type Expression =
+  | Literal | Name | Binary | Logical | Unary | Conditional
+  | List | ObjectLiteral | Member | Call | FunctionExpression
+  | Assignment | CompoundAssignment | LogicalAssignment | Update | Sequence | Delete | In;
+
+/** One target alone: a name, or in an assignment also a property. */
+export interface Single<Target> extends Located {
+  readonly kind: 'single';
+  readonly target: Target;
+}
+
+/** A part of a pattern: a target with its default, as in `a = 1`. */
+export interface PatternPart<Target> extends Located {
+  readonly pattern: Pattern<Target>;
+  readonly whenMissing: Expression | undefined;
+}
+
+export interface PropertyPattern<Target> extends PatternPart<Target> {
+  readonly name: Expression;
+}
+
+/** `{ a, b: c = 1, ...rest }` as a target. */
+export interface ObjectPattern<Target> extends Located {
+  readonly kind: 'object pattern';
+  readonly properties: readonly PropertyPattern<Target>[];
+  readonly rest: Pattern<Target> | undefined;
+}
+
+/** `[a, , b = 1, ...rest]` as a target. Nothing stands for an element that a comma skips. */
+export interface ListPattern<Target> extends Located {
+  readonly kind: 'list pattern';
+  readonly elements: readonly (PatternPart<Target> | undefined)[];
+  readonly rest: Pattern<Target> | undefined;
+}
+
+/** What takes a value apart. The targets of a declaration are names, and those of an assignment are names and properties. */
+export type Pattern<Target> = Single<Target> | ObjectPattern<Target> | ListPattern<Target>;
+
+/** The names of a pattern that declares, from left to right. */
+export function namesIn(pattern: Pattern<Name>): readonly Name[] {
+  switch (pattern.kind) {
+    case 'single':
+      return [pattern.target];
+    case 'object pattern':
+    case 'list pattern': {
+      const parts = pattern.kind === 'object pattern' ? pattern.properties : pattern.elements;
+      return [...parts.flatMap((part) => (part ? namesIn(part.pattern) : [])), ...(pattern.rest ? namesIn(pattern.rest) : [])];
+    }
+  }
+}
 
 export interface Variable extends Located {
-  readonly name: string;
+  readonly pattern: Pattern<Name>;
+  /** `let a;` gives the literal `undefined`, as JavaScript does. */
   readonly initial: Expression;
 }
 
@@ -96,8 +242,15 @@ export interface ExpressionStatement extends Located {
   readonly expression: Expression;
 }
 
-/** A statement that can stand alone behind an `if`. A declaration there would belong to no block. */
-export type Branch = Exclude<Statement, Declaration>;
+/** `function f() { … }`. The function is there from the start of its block. */
+export interface FunctionDeclaration extends Located {
+  readonly kind: 'function declaration';
+  readonly name: string;
+  readonly function: FunctionTree;
+}
+
+/** A statement that can stand alone behind an `if`, a loop or a label. A declaration there would belong to no block. */
+export type Branch = Exclude<Statement, Declaration | FunctionDeclaration>;
 
 export interface If extends Located {
   readonly kind: 'if';
@@ -106,13 +259,91 @@ export interface If extends Located {
   readonly whenFalse: Branch | undefined;
 }
 
-export type Statement = Declaration | Return | Block | ExpressionStatement | If;
-
-export interface Parameter extends Located {
-  readonly name: string;
+/** `while (condition) body`, or `do body while (condition)`, whose body runs before the first question. */
+export interface While extends Located {
+  readonly kind: 'while' | 'do';
+  readonly condition: Expression;
+  readonly body: Branch;
 }
 
+/** `for (initial; condition; update) body`. */
+export interface For extends Located {
+  readonly kind: 'for';
+  readonly initial: Declaration | ExpressionStatement | undefined;
+  readonly condition: Expression | undefined;
+  readonly update: Expression | undefined;
+  readonly body: Branch;
+}
+
+/** What takes the value of each turn: new variables, or targets that are there already. */
+export type LoopTarget =
+  | { readonly kind: 'declared'; readonly isConst: boolean; readonly pattern: Pattern<Name> }
+  | { readonly kind: 'assigned'; readonly pattern: Pattern<Name | Member> };
+
+/** `for (target of source) body` goes through the elements, and `for (target in source) body` through the names. */
+export interface ForEach extends Located {
+  readonly kind: 'for each';
+  readonly over: 'elements' | 'names';
+  readonly target: LoopTarget;
+  readonly source: Expression;
+  readonly body: Branch;
+}
+
+/** `break` or `continue`, with or without a label. */
+export interface Jump extends Located {
+  readonly kind: 'break' | 'continue';
+  readonly label: string | undefined;
+}
+
+/** `label: body`. */
+export interface Labelled extends Located {
+  readonly kind: 'labelled';
+  readonly label: string;
+  readonly body: Branch;
+}
+
+export interface SwitchClause extends Located {
+  /** Nothing for `default`. */
+  readonly test: Expression | undefined;
+  readonly statements: readonly Statement[];
+}
+
+export interface Switch extends Located {
+  readonly kind: 'switch';
+  readonly value: Expression;
+  readonly clauses: readonly SwitchClause[];
+}
+
+export interface Throw extends Located {
+  readonly kind: 'throw';
+  readonly value: Expression;
+}
+
+export interface Catch extends Located {
+  /** Nothing for `catch { … }`. */
+  readonly pattern: Pattern<Name> | undefined;
+  readonly body: Block;
+}
+
+export interface Try extends Located {
+  readonly kind: 'try';
+  readonly body: Block;
+  readonly handler: Catch | undefined;
+  readonly last: Block | undefined;
+}
+
+/** `;` alone. */
+export interface Empty extends Located {
+  readonly kind: 'empty';
+}
+
+export type Statement =
+  | Declaration | FunctionDeclaration | Return | Block | ExpressionStatement | If
+  | While | For | ForEach | Jump | Labelled | Switch | Throw | Try | Empty;
+
 export interface FunctionTree extends Located {
-  readonly parameters: readonly Parameter[];
+  readonly parameters: readonly PatternPart<Name>[];
+  /** What takes the values after the last parameter: `...rest`. */
+  readonly rest: Pattern<Name> | undefined;
   readonly body: Block;
 }

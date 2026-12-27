@@ -3,9 +3,10 @@ import ts from 'typescript';
 import { refuse } from '../check/execution.ts';
 import { readParts } from './parts.ts';
 import type { Parts, Syntax } from './parts.ts';
-import { Line } from './tree.ts';
+import { Line, namesIn } from './tree.ts';
 import type {
-  Binary, BinaryOperator, Block, Branch, Declaration, Expression, FunctionTree, Literal, Logical, LogicalOperator, Parameter, Statement, UnaryOperator, Variable,
+  ArithmeticOperator, BinaryOperator, Block, Branch, Catch, Declaration, Expression, FunctionTree, ListPattern, Literal, LogicalOperator, LoopTarget, Member, Name, ObjectPattern,
+  Pattern, PatternPart, Property, PropertyPattern, Spread, Statement, SwitchClause, UnaryOperator, Update, Variable,
 } from './tree.ts';
 
 const K = ts.SyntaxKind;
@@ -41,6 +42,25 @@ const PREFIX_OPERATORS: ReadonlyMap<ts.SyntaxKind, UnaryOperator> = new Map<ts.S
   [K.MinusToken, '-'],
   [K.PlusToken, '+'],
   [K.ExclamationToken, '!'],
+]);
+
+const COMPOUND_ASSIGNMENTS: ReadonlyMap<ts.SyntaxKind, ArithmeticOperator> = new Map<ts.SyntaxKind, ArithmeticOperator>([
+  [K.PlusEqualsToken, '+'],
+  [K.MinusEqualsToken, '-'],
+  [K.AsteriskEqualsToken, '*'],
+  [K.SlashEqualsToken, '/'],
+  [K.PercentEqualsToken, '%'],
+]);
+
+const LOGICAL_ASSIGNMENTS: ReadonlyMap<ts.SyntaxKind, LogicalOperator> = new Map<ts.SyntaxKind, LogicalOperator>([
+  [K.AmpersandAmpersandEqualsToken, '&&'],
+  [K.BarBarEqualsToken, '||'],
+  [K.QuestionQuestionEqualsToken, '??'],
+]);
+
+const UPDATES: ReadonlyMap<ts.SyntaxKind, Update['operator']> = new Map<ts.SyntaxKind, Update['operator']>([
+  [K.PlusPlusToken, '+'],
+  [K.MinusMinusToken, '-'],
 ]);
 
 /** Flags that say only which grammar the parser was in when it met the node. */
@@ -112,10 +132,7 @@ class Reader {
       // The function gets no variable for its own name yet, so a read of the name is refused, as the read of every unknown name.
       parts.take('name');
       parts.take('type');
-      const parameters = parts.take('parameters').map((parameter) => this.#parameter(parameter));
-      const body = parts.take('body');
-      if (!body) return refuse(`a function must have a body${this.#describeLine(statement)}`);
-      return { parameters, body: this.#block(body, parameters), line: this.#file.lineOf(statement) };
+      return this.#function(parts.take('parameters'), parts.take('body'), statement);
     });
     return other ? this.#unknown(other) : handler;
   }
@@ -132,38 +149,196 @@ class Reader {
     return refuse(`the interpreter does not read ${this.#file.kindOf(node)}${this.#describeLine(node)}`);
   }
 
-  #parameter(parameter: ts.ParameterDeclaration): Parameter {
-    return this.#parts(parameter, (parts) => {
-      parts.take('type');
-      const name = this.#newName(parts.take('name'));
-      // `this` in the place of a parameter is only a type. JavaScript gives the first value to the next parameter.
-      if (name === 'this') return refuse(`the interpreter does not read a parameter with the name "this"${this.#describeLine(parameter)}`);
-      return { name, line: this.#file.lineOf(parameter) };
+  /** @param body a block, or the expression that an arrow gives */
+  #function(parameterNodes: readonly ts.ParameterDeclaration[], body: ts.ConciseBody | undefined, node: ts.Node): FunctionTree {
+    const line = this.#file.lineOf(node);
+    const parameters: PatternPart<Name>[] = [];
+    let rest: Pattern<Name> | undefined;
+    for (const parameter of parameterNodes) {
+      // JavaScript does not load such a file, and the parser of TypeScript does not say so.
+      if (rest) return refuse(`a parameter stands after the rest parameter${this.#describeLine(parameter)}`);
+      this.#parts(parameter, (parts) => {
+        parts.take('type');
+        // `a?: number` says something about the type only.
+        parts.take('questionToken');
+        const isRest = this.#hasDots(parts.take('dotDotDotToken'));
+        const pattern = this.#newNames(parts.take('name'));
+        // `this` in the place of a parameter is only a type. JavaScript gives the first value to the next parameter.
+        if (pattern.kind === 'single' && pattern.target.name === 'this') refuse(`the interpreter does not read a parameter with the name "this"${this.#describeLine(parameter)}`);
+        const whenMissing = isRest ? undefined : this.#optional(parts.take('initializer'));
+        if (isRest) rest = pattern;
+        else parameters.push({ pattern, whenMissing, line: this.#file.lineOf(parameter) });
+      });
+    }
+    if (!body) return refuse(`a function must have a body${line.describe()}`);
+    const names = [...parameters.map(({ pattern }) => pattern), ...(rest ? [rest] : [])].flatMap(namesIn);
+    this.#assertDeclaredOnce(names);
+    if (ts.isBlock(body)) return { parameters, rest, body: this.#block(body, names), line };
+    const value = this.#expression(body);
+    return { parameters, rest, body: { kind: 'block', statements: [{ kind: 'return', value, line: value.line }], line: value.line }, line };
+  }
+
+  /** `async` changes what a function gives, and the interpreter does not follow it yet. */
+  #noModifiers(modifiers: readonly ts.ModifierLike[] | undefined, node: ts.Node): void {
+    const [first] = modifiers ?? [];
+    if (first) refuse(`the interpreter does not read the word "${first.getText()}" of ${this.#file.kindOf(node)}${this.#describeLine(node)}`);
+  }
+
+  #hasDots(dots: ts.DotDotDotToken | undefined): boolean {
+    return dots !== undefined && this.#token(dots) === K.DotDotDotToken;
+  }
+
+  #optional(expression: ts.Expression | undefined): Expression | undefined {
+    return expression && this.#expression(expression);
+  }
+
+  /** The names of new variables: one, or a pattern of them. */
+  #newNames(name: ts.BindingName): Pattern<Name> {
+    const line = this.#file.lineOf(name);
+    if (ts.isIdentifier(name)) return { kind: 'single', target: { kind: 'name', name: this.#text(name), line }, line };
+    if (ts.isObjectBindingPattern(name)) {
+      return this.#parts(name, (parts): ObjectPattern<Name> => {
+        const properties: PropertyPattern<Name>[] = [];
+        let rest: Pattern<Name> | undefined;
+        for (const element of parts.take('elements')) {
+          this.#assertRestIsLast(rest, element);
+          this.#parts(element, (own) => {
+            const isRest = this.#hasDots(own.take('dotDotDotToken'));
+            const variable = own.take('name');
+            const pattern = this.#newNames(variable);
+            if (isRest) {
+              rest = pattern;
+              return;
+            }
+            const property = own.take('propertyName') ?? (ts.isIdentifier(variable) ? variable : this.#unknown(element));
+            properties.push({ name: this.#propertyName(property), pattern, whenMissing: this.#optional(own.take('initializer')), line: this.#file.lineOf(element) });
+          });
+        }
+        return { kind: 'object pattern', properties, rest, line };
+      });
+    }
+    return this.#parts(name, (parts): ListPattern<Name> => {
+      const elements: (PatternPart<Name> | undefined)[] = [];
+      let rest: Pattern<Name> | undefined;
+      for (const element of parts.take('elements')) {
+        this.#assertRestIsLast(rest, element);
+        if (ts.isOmittedExpression(element)) {
+          elements.push(this.#parts(element, () => undefined));
+          continue;
+        }
+        this.#parts(element, (own) => {
+          const isRest = this.#hasDots(own.take('dotDotDotToken'));
+          const pattern = this.#newNames(own.take('name'));
+          if (isRest) rest = pattern;
+          else elements.push({ pattern, whenMissing: this.#optional(own.take('initializer')), line: this.#file.lineOf(element) });
+        });
+      }
+      return { kind: 'list pattern', elements, rest, line };
     });
   }
 
-  /** The name of a new variable. */
-  #newName(name: ts.BindingName): string {
-    return ts.isIdentifier(name) ? this.#text(name) : this.#unknown(name);
+  /** What an assignment writes to: a name, a property, or a pattern of them. TypeScript reads a pattern here as the literal of a list or an object. */
+  #target(expression: ts.Expression): Pattern<Name | Member> {
+    const line = this.#file.lineOf(expression);
+    if (ts.isObjectLiteralExpression(expression)) {
+      return this.#parts(expression, (parts): ObjectPattern<Name | Member> => {
+        const properties: PropertyPattern<Name | Member>[] = [];
+        let rest: Pattern<Name | Member> | undefined;
+        for (const each of parts.take('properties')) {
+          this.#assertRestIsLast(rest, each);
+          if (ts.isSpreadAssignment(each)) {
+            rest = this.#parts(each, (own) => ({ kind: 'single', target: this.#place(own.take('expression')), line: this.#file.lineOf(each) }));
+          } else if (ts.isShorthandPropertyAssignment(each)) {
+            properties.push(this.#parts(each, (own) => this.#shorthandTarget(each, own.take('name'), own.take('equalsToken'), own.take('objectAssignmentInitializer'))));
+          } else if (ts.isPropertyAssignment(each)) {
+            properties.push(this.#parts(each, (own) => ({ name: this.#propertyName(own.take('name')), ...this.#targetWithDefault(own.take('initializer')) })));
+          } else {
+            this.#unknown(each);
+          }
+        }
+        return { kind: 'object pattern', properties, rest, line };
+      });
+    }
+    if (ts.isArrayLiteralExpression(expression)) {
+      return this.#parts(expression, (parts): ListPattern<Name | Member> => {
+        const elements: (PatternPart<Name | Member> | undefined)[] = [];
+        let rest: Pattern<Name | Member> | undefined;
+        for (const each of parts.take('elements')) {
+          this.#assertRestIsLast(rest, each);
+          if (ts.isOmittedExpression(each)) elements.push(this.#parts(each, () => undefined));
+          else if (ts.isSpreadElement(each)) rest = this.#parts(each, (own) => this.#target(own.take('expression')));
+          else elements.push(this.#targetWithDefault(each));
+        }
+        return { kind: 'list pattern', elements, rest, line };
+      });
+    }
+    return { kind: 'single', target: this.#place(expression), line };
+  }
+
+  /** `{ a }` or `{ a = 1 }` as a target. */
+  #shorthandTarget(node: ts.Node, name: ts.Identifier, equals: ts.EqualsToken | undefined, whenMissing: ts.Expression | undefined): PropertyPattern<Name> {
+    if (equals) this.#token(equals);
+    const line = this.#file.lineOf(node);
+    const text = this.#text(name);
+    return { name: { kind: 'literal', value: text, line }, pattern: { kind: 'single', target: { kind: 'name', name: text, line }, line }, whenMissing: this.#optional(whenMissing), line };
+  }
+
+  #targetWithDefault(expression: ts.Expression): PatternPart<Name | Member> {
+    const line = this.#file.lineOf(expression);
+    if (!ts.isBinaryExpression(expression) || expression.operatorToken.kind !== K.EqualsToken) return { pattern: this.#target(expression), whenMissing: undefined, line };
+    return this.#parts(expression, (parts) => {
+      this.#token(parts.take('operatorToken'));
+      return { pattern: this.#target(parts.take('left')), whenMissing: this.#expression(parts.take('right')), line };
+    });
+  }
+
+  /** One name or one property that is written. */
+  #place(expression: ts.Expression): Name | Member {
+    const place = this.#expression(expression);
+    return place.kind === 'name' || place.kind === 'member' ? place : refuse(`the interpreter does not read a write to ${this.#file.kindOf(expression)}${this.#describeLine(expression)}`);
+  }
+
+  /** JavaScript does not load a file with something behind `...rest`, and the parser of TypeScript does not say so. */
+  #assertRestIsLast(rest: object | undefined, next: ts.Node): void {
+    if (rest) refuse(`something stands after the rest of a pattern${this.#describeLine(next)}`);
   }
 
   #text(name: ts.Identifier): string {
     return this.#parts(name, (parts) => ts.unescapeLeadingUnderscores(parts.take('escapedText')));
   }
 
-  /** @param parameters those of the function whose body the block is. They share their names with the variables of the body. */
-  #block(block: ts.Block, parameters: readonly Parameter[] = []): Block {
-    return this.#parts(block, (parts) => {
-      const statements = parts.take('statements').map((each) => this.#statement(each));
-      const variables = statements.flatMap((each) => (each.kind === 'declaration' ? each.variables : []));
-      const names = new Set<string>();
-      for (const { name, line } of [...parameters, ...variables]) {
-        // JavaScript does not load such a file, and the parser of TypeScript does not say so.
-        if (names.has(name)) refuse(`the name "${name}" is declared twice in one block${line.describe()}`);
-        names.add(name);
-      }
-      return { kind: 'block', statements, line: this.#file.lineOf(block) };
-    });
+  /** The name of a property as an expression: a word is a literal, and `[a]` is what stands in the brackets. */
+  #propertyName(name: ts.PropertyName): Expression {
+    const line = this.#file.lineOf(name);
+    if (ts.isIdentifier(name)) return { kind: 'literal', value: this.#text(name), line };
+    if (ts.isComputedPropertyName(name)) return this.#parts(name, (parts) => this.#expression(parts.take('expression')));
+    return ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? this.#expression(name) : this.#unknown(name);
+  }
+
+  #assertDeclaredOnce(declared: readonly Name[]): void {
+    const names = new Set<string>();
+    for (const { name, line } of declared) {
+      // JavaScript does not load such a file, and the parser of TypeScript does not say so.
+      if (names.has(name)) refuse(`the name "${name}" is declared twice in one block${line.describe()}`);
+      names.add(name);
+    }
+  }
+
+  /** The statements of one block. @param outer the names that the block shares: the parameters of its function, or what its `catch` declares */
+  #statements(nodes: readonly ts.Statement[], outer: readonly Name[] = []): readonly Statement[] {
+    const statements = nodes.map((each) => this.#statement(each));
+    this.#assertDeclaredOnce([...outer, ...statements.flatMap((each) => this.#declaredBy(each))]);
+    return statements;
+  }
+
+  /** The names that a statement gives to its block. */
+  #declaredBy(statement: Statement): readonly Name[] {
+    if (statement.kind === 'declaration') return statement.variables.flatMap(({ pattern }) => namesIn(pattern));
+    return statement.kind === 'function declaration' ? [{ kind: 'name', name: statement.name, line: statement.line }] : [];
+  }
+
+  #block(block: ts.Block, outer?: readonly Name[]): Block {
+    return this.#parts(block, (parts) => ({ kind: 'block', statements: this.#statements(parts.take('statements'), outer), line: this.#file.lineOf(block) }));
   }
 
   #statement(statement: ts.Statement): Statement {
@@ -180,36 +355,156 @@ class Reader {
     if (ts.isIfStatement(statement)) {
       return this.#parts(statement, (parts) => {
         const condition = this.#expression(parts.take('expression'));
-        const whenTrue = this.#branch(parts.take('thenStatement'));
+        const whenTrue = this.#branch(parts.take('thenStatement'), 'an "if"');
         const otherwise = parts.take('elseStatement');
-        return { kind: 'if', condition, whenTrue, whenFalse: otherwise && this.#branch(otherwise), line };
+        return { kind: 'if', condition, whenTrue, whenFalse: otherwise && this.#branch(otherwise, 'an "if"'), line };
+      });
+    }
+    if (ts.isWhileStatement(statement) || ts.isDoStatement(statement)) {
+      const kind = ts.isDoStatement(statement) ? 'do' : 'while';
+      return this.#parts<ts.WhileStatement | ts.DoStatement, Statement>(statement, (parts) => ({ kind, condition: this.#expression(parts.take('expression')), body: this.#loopBody(parts.take('statement')), line }));
+    }
+    if (ts.isForStatement(statement)) {
+      return this.#parts(statement, (parts) => {
+        const initial = parts.take('initializer');
+        return {
+          kind: 'for',
+          initial: initial && (ts.isVariableDeclarationList(initial) ? this.#forDeclaration(initial) : { kind: 'expression statement', expression: this.#expression(initial), line }),
+          condition: this.#optional(parts.take('condition')),
+          update: this.#optional(parts.take('incrementor')),
+          body: this.#loopBody(parts.take('statement')),
+          line,
+        };
+      });
+    }
+    if (ts.isForOfStatement(statement) || ts.isForInStatement(statement)) {
+      const over = ts.isForOfStatement(statement) ? 'elements' : 'names';
+      return this.#parts<ts.ForInOrOfStatement, Statement>(statement, (parts) => ({ kind: 'for each', over, target: this.#loopTarget(parts.take('initializer')), source: this.#expression(parts.take('expression')), body: this.#loopBody(parts.take('statement')), line }));
+    }
+    if (ts.isBreakStatement(statement) || ts.isContinueStatement(statement)) {
+      const kind = ts.isBreakStatement(statement) ? 'break' : 'continue';
+      return this.#parts<ts.BreakOrContinueStatement, Statement>(statement, (parts) => {
+        const label = parts.take('label');
+        return { kind, label: label && this.#text(label), line };
+      });
+    }
+    if (ts.isLabeledStatement(statement)) return this.#parts(statement, (parts) => ({ kind: 'labelled', label: this.#text(parts.take('label')), body: this.#branch(parts.take('statement'), 'a label'), line }));
+    if (ts.isSwitchStatement(statement)) {
+      return this.#parts(statement, (parts) => {
+        // The type checker of TypeScript keeps a note of its own here, and the parser sets it to false.
+        parts.take('possiblyExhaustive');
+        const value = this.#expression(parts.take('expression'));
+        return { kind: 'switch', value, clauses: this.#parts(parts.take('caseBlock'), (block) => this.#clauses(block.take('clauses'))), line };
+      });
+    }
+    if (ts.isThrowStatement(statement)) return this.#parts(statement, (parts) => ({ kind: 'throw', value: this.#expression(parts.take('expression')), line }));
+    if (ts.isTryStatement(statement)) {
+      return this.#parts(statement, (parts) => {
+        const body = this.#block(parts.take('tryBlock'));
+        const handler = parts.take('catchClause');
+        const last = parts.take('finallyBlock');
+        return { kind: 'try', body, handler: handler && this.#catch(handler), last: last && this.#block(last), line };
+      });
+    }
+    if (ts.isEmptyStatement(statement)) return this.#parts(statement, () => ({ kind: 'empty', line }));
+    if (ts.isFunctionDeclaration(statement)) {
+      return this.#parts(statement, (parts) => {
+        this.#noModifiers(parts.take('modifiers'), statement);
+        parts.take('typeParameters');
+        parts.take('type');
+        const name = parts.take('name') ?? this.#unknown(statement);
+        return { kind: 'function declaration', name: this.#text(name), function: this.#function(parts.take('parameters'), parts.take('body'), statement), line };
       });
     }
     return this.#unknown(statement);
   }
 
-  #branch(statement: ts.Statement): Branch {
+  /** @param owner what the statement stands behind, such as `an "if"` */
+  #branch(statement: ts.Statement, owner: string): Branch {
     const branch = this.#statement(statement);
     // JavaScript does not load such a file, and the parser of TypeScript does not say so.
-    return branch.kind === 'declaration' ? refuse(`a declaration stands behind an "if" without a block${branch.line.describe()}`) : branch;
+    return branch.kind === 'declaration' || branch.kind === 'function declaration' ? refuse(`a declaration stands behind ${owner} without a block${branch.line.describe()}`) : branch;
+  }
+
+  #loopBody(statement: ts.Statement): Branch {
+    return this.#branch(statement, 'a loop');
+  }
+
+  #forDeclaration(list: ts.VariableDeclarationList): Declaration {
+    const declaration = this.#declaration(list);
+    this.#assertDeclaredOnce(declaration.variables.flatMap(({ pattern }) => namesIn(pattern)));
+    return declaration;
+  }
+
+  /** What stands before `of` or `in`. */
+  #loopTarget(initial: ts.ForInitializer): LoopTarget {
+    if (!ts.isVariableDeclarationList(initial)) return { kind: 'assigned', pattern: this.#target(initial) };
+    return this.#parts(initial, (parts): LoopTarget => {
+      const isConst = this.#isConst(parts, initial);
+      const [variable, other] = parts.take('declarations');
+      if (!variable || other) return refuse(`a loop over a list declares one variable or one pattern${this.#describeLine(initial)}`);
+      const pattern = this.#withoutInitial(variable);
+      this.#assertDeclaredOnce(namesIn(pattern));
+      return { kind: 'declared', isConst, pattern };
+    });
+  }
+
+  /** The names of a variable that gets its value from a loop or a `catch`. An initial value is a part that nobody takes, so it is refused. */
+  #withoutInitial(variable: ts.VariableDeclaration): Pattern<Name> {
+    return this.#parts(variable, (parts) => {
+      parts.take('type');
+      return this.#newNames(parts.take('name'));
+    });
+  }
+
+  #clauses(nodes: readonly ts.CaseOrDefaultClause[]): readonly SwitchClause[] {
+    // JavaScript does not load a file with two, and the parser of TypeScript does not say so.
+    if (nodes.filter(ts.isDefaultClause).length > 1) refuse(`a "switch" has more than one "default"${nodes[0] ? this.#describeLine(nodes[0]) : ''}`);
+    const clauses = nodes.map((node): SwitchClause => {
+      const line = this.#file.lineOf(node);
+      if (ts.isDefaultClause(node)) return this.#parts(node, (parts) => ({ test: undefined, statements: this.#statements(parts.take('statements')), line }));
+      return this.#parts(node, (parts) => ({ test: this.#expression(parts.take('expression')), statements: this.#statements(parts.take('statements')), line }));
+    });
+    // All the clauses are one block.
+    this.#assertDeclaredOnce(clauses.flatMap(({ statements }) => statements.flatMap((each): readonly Name[] => this.#declaredBy(each))));
+    return clauses;
+  }
+
+  #catch(clause: ts.CatchClause): Catch {
+    return this.#parts(clause, (parts) => {
+      const variable = parts.take('variableDeclaration');
+      const pattern = variable && this.#withoutInitial(variable);
+      const names = pattern ? namesIn(pattern) : [];
+      this.#assertDeclaredOnce(names);
+      return { pattern, body: this.#block(parts.take('block'), names), line: this.#file.lineOf(clause) };
+    });
   }
 
   #declaration(list: ts.VariableDeclarationList): Declaration {
     return this.#parts(list, (parts) => {
-      const isConst = parts.takeFlag('Const');
-      // Neither flag is there for `var` and for `using`.
-      if (!isConst && !parts.takeFlag('Let')) return refuse(`the interpreter does not read the declaration "${list.getText()}"${this.#describeLine(list)}`);
-      return { kind: 'declaration', isConst, variables: parts.take('declarations').map((each) => this.#variable(each)), line: this.#file.lineOf(list) };
+      const isConst = this.#isConst(parts, list);
+      return { kind: 'declaration', isConst, variables: parts.take('declarations').map((each) => this.#variable(each, isConst)), line: this.#file.lineOf(list) };
     });
   }
 
-  #variable(variable: ts.VariableDeclaration): Variable {
+  /** Whether a list of variables is `const`, and not `let`. */
+  #isConst(parts: Parts<ts.VariableDeclarationList>, list: ts.VariableDeclarationList): boolean {
+    const isConst = parts.takeFlag('Const');
+    // Neither flag is there for `var` and for `using`.
+    if (!isConst && !parts.takeFlag('Let')) refuse(`the interpreter does not read the declaration "${list.getText()}"${this.#describeLine(list)}`);
+    return isConst;
+  }
+
+  #variable(variable: ts.VariableDeclaration, isConst: boolean): Variable {
     return this.#parts(variable, (parts) => {
       parts.take('type');
-      const name = this.#newName(parts.take('name'));
+      const pattern = this.#newNames(parts.take('name'));
       const initial = parts.take('initializer');
-      if (!initial) return refuse(`the interpreter does not read a variable without an initial value${this.#describeLine(variable)}`);
-      return { name, initial: this.#expression(initial), line: this.#file.lineOf(variable) };
+      const line = this.#file.lineOf(variable);
+      if (initial) return { pattern, initial: this.#expression(initial), line };
+      // JavaScript does not load such a file, and the parser of TypeScript does not say so.
+      if (isConst || pattern.kind !== 'single') return refuse(`a constant or a pattern has no initial value${line.describe()}`);
+      return { pattern, initial: { kind: 'literal', value: undefined, line }, line };
     });
   }
 
@@ -224,8 +519,64 @@ class Reader {
     if (ts.isPrefixUnaryExpression(expression)) {
       return this.#parts(expression, (parts) => {
         const sign = parts.take('operator');
+        const update = UPDATES.get(sign);
+        if (update) return { kind: 'update', operator: update, gives: 'new', target: this.#place(parts.take('operand')), line };
         const operator = PREFIX_OPERATORS.get(sign) ?? this.#unknownOperator(sign, expression);
         return { kind: 'unary', operator, operand: this.#expression(parts.take('operand')), line };
+      });
+    }
+    if (ts.isPostfixUnaryExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        const sign = parts.take('operator');
+        return { kind: 'update', operator: UPDATES.get(sign) ?? this.#unknownOperator(sign, expression), gives: 'old', target: this.#place(parts.take('operand')), line };
+      });
+    }
+    // Node.js takes these types away before the code runs.
+    if (ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression)) {
+      return this.#parts<ts.AsExpression | ts.SatisfiesExpression, Expression>(expression, (parts) => {
+        parts.take('type');
+        return this.#expression(parts.take('expression'));
+      });
+    }
+    if (ts.isNonNullExpression(expression)) return this.#parts(expression, (parts) => this.#expression(parts.take('expression')));
+    if (ts.isArrayLiteralExpression(expression)) return this.#parts(expression, (parts) => ({ kind: 'list', elements: parts.take('elements').map((each) => this.#element(each)), line }));
+    if (ts.isObjectLiteralExpression(expression)) return this.#parts(expression, (parts) => ({ kind: 'object', parts: parts.take('properties').map((each) => this.#property(each)), line }));
+    if (ts.isPropertyAccessExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        const object = this.#expression(parts.take('expression'));
+        const name = parts.take('name');
+        return { kind: 'member', object, name: ts.isIdentifier(name) ? this.#propertyName(name) : this.#unknown(name), line };
+      });
+    }
+    if (ts.isElementAccessExpression(expression)) return this.#parts(expression, (parts) => ({ kind: 'member', object: this.#expression(parts.take('expression')), name: this.#expression(parts.take('argumentExpression')), line }));
+    if (ts.isCallExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        parts.take('typeArguments');
+        return { kind: 'call', callee: this.#expression(parts.take('expression')), values: parts.take('arguments').map((each) => this.#element(each)), line };
+      });
+    }
+    if (ts.isArrowFunction(expression)) {
+      return this.#parts(expression, (parts) => {
+        this.#noModifiers(parts.take('modifiers'), expression);
+        this.#token(parts.take('equalsGreaterThanToken'));
+        parts.take('typeParameters');
+        parts.take('type');
+        return { kind: 'function', name: undefined, function: this.#function(parts.take('parameters'), parts.take('body'), expression), line };
+      });
+    }
+    if (ts.isFunctionExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        this.#noModifiers(parts.take('modifiers'), expression);
+        parts.take('typeParameters');
+        parts.take('type');
+        const name = parts.take('name');
+        return { kind: 'function', name: name && this.#text(name), function: this.#function(parts.take('parameters'), parts.take('body'), expression), line };
+      });
+    }
+    if (ts.isDeleteExpression(expression)) {
+      return this.#parts(expression, (parts) => {
+        const target = this.#place(parts.take('expression'));
+        return target.kind === 'member' ? { kind: 'delete', target, line } : refuse(`the interpreter does not read "delete" of a name${line.describe()}`);
       });
     }
     if (ts.isTypeOfExpression(expression)) return this.#parts(expression, (parts) => ({ kind: 'unary', operator: 'typeof', operand: this.#expression(parts.take('expression')), line }));
@@ -246,12 +597,37 @@ class Reader {
     return this.#unknown(expression);
   }
 
-  #binary(expression: ts.BinaryExpression): Binary | Logical {
+  /** An element of a list, or an argument of a call. */
+  #element(node: ts.Expression): Expression | Spread {
+    if (ts.isOmittedExpression(node)) return refuse(`the interpreter does not read a list with a hole${this.#describeLine(node)}`);
+    if (!ts.isSpreadElement(node)) return this.#expression(node);
+    return this.#parts(node, (parts) => ({ kind: 'spread', value: this.#expression(parts.take('expression')), line: this.#file.lineOf(node) }));
+  }
+
+  #property(node: ts.ObjectLiteralElementLike): Property | Spread {
+    const line = this.#file.lineOf(node);
+    if (ts.isSpreadAssignment(node)) return this.#parts(node, (parts) => ({ kind: 'spread', value: this.#expression(parts.take('expression')), line }));
+    if (ts.isPropertyAssignment(node)) return this.#parts(node, (parts) => ({ kind: 'property', name: this.#propertyName(parts.take('name')), value: this.#expression(parts.take('initializer')), line }));
+    if (!ts.isShorthandPropertyAssignment(node)) return this.#unknown(node);
+    return this.#parts(node, (parts) => {
+      const name = parts.take('name');
+      return { kind: 'property', name: this.#propertyName(name), value: this.#expression(name), line };
+    });
+  }
+
+  #binary(expression: ts.BinaryExpression): Expression {
     const line = this.#file.lineOf(expression);
-    return this.#parts(expression, (parts) => {
+    return this.#parts(expression, (parts): Expression => {
       const token = this.#token(parts.take('operatorToken'));
       const left = parts.take('left');
       const right = parts.take('right');
+      if (token === K.EqualsToken) return { kind: 'assignment', target: this.#target(left), value: this.#expression(right), line };
+      const compound = COMPOUND_ASSIGNMENTS.get(token);
+      if (compound) return { kind: 'compound assignment', operator: compound, target: this.#place(left), value: this.#expression(right), line };
+      const logicalAssignment = LOGICAL_ASSIGNMENTS.get(token);
+      if (logicalAssignment) return { kind: 'logical assignment', operator: logicalAssignment, target: this.#place(left), value: this.#expression(right), line };
+      if (token === K.CommaToken) return { kind: 'sequence', first: this.#expression(left), second: this.#expression(right), line };
+      if (token === K.InKeyword) return { kind: 'in', name: this.#expression(left), object: this.#expression(right), line };
       const logical = LOGICAL_OPERATORS.get(token);
       if (logical) {
         // JavaScript does not load such a file, and the parser of TypeScript does not say so.

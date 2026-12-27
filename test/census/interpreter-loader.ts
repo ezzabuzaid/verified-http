@@ -1,6 +1,6 @@
 import { Thrown } from '../../src/interpreter/completion.ts';
+import { callFunction } from '../../src/interpreter/functions.ts';
 import { readHandler } from '../../src/interpreter/reader.ts';
-import { callFunction } from '../../src/interpreter/statements.ts';
 import type { Kind } from './kinds.ts';
 import type { Snippet } from './snippet.ts';
 import { mainFile, SnippetLoader } from './snippet-loader.ts';

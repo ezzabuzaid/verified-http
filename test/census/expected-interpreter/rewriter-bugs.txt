@@ -1,12 +1,12 @@
 # The outcome of each pair of a kind of value and a construct. `npm run census:accept:interpreter` writes this file.
-REFUSED     | integer | let calls = 0; const o = { a: 1 }; const f = () => { calls += 1; return o; }; f().a += 1; return calls;
-REFUSED     | integer | const f = ($: any) => $ === AA; return f(v);
-REFUSED     | decimal | const f = ($: any) => $ === AA; return f(v);
-REFUSED     | text    | const f = ($: any) => $ === AA; return f(v);
-REFUSED     | truth   | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | integer | let calls = 0; const o = { a: 1 }; const f = () => { calls += 1; return o; }; f().a += 1; return calls;
+FOLLOWED    | integer | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | decimal | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | text    | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | truth   | const f = ($: any) => $ === AA; return f(v);
 REFUSED     | date    | const f = ($: any) => $ === AA; return f(v);
-REFUSED     | integer | const f = ($: any) => $ === AA; return f(AA);
-REFUSED     | decimal | const f = ($: any) => $ === AA; return f(AA);
-REFUSED     | text    | const f = ($: any) => $ === AA; return f(AA);
-REFUSED     | truth   | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | integer | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | decimal | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | text    | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | truth   | const f = ($: any) => $ === AA; return f(AA);
 REFUSED     | date    | const f = ($: any) => $ === AA; return f(AA);
