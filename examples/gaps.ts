@@ -1,8 +1,8 @@
 import * as z from 'zod';
 import { database, defineApp, input, integer, table, text } from '../src/index.ts';
 
-// Each route below has a real bug: it can write a `done` that is larger than `total`.
-// The bug sits behind a piece of JavaScript that the rewriter does not rewrite.
+// Each /behind- route below has a real bug: it can write a `done` that is larger than `total`.
+// The call guard refuses Boolean(), has() of a Set and includes(), so those three routes are UNKNOWN. The routes behind switch, typeof and a variable outside the handler are still PROVED, which is wrong (#11514).
 export const schema = database({
   tasks: table({ total: integer({ min: 0, max: 1_000 }), done: integer({ min: 0, max: 1_000 }), status: text() }),
 });
