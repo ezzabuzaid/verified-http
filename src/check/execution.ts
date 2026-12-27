@@ -52,18 +52,37 @@ export interface RowDecider {
   conditions(): readonly BoolTerm[];
 }
 
+/** What code asks about a symbolic value while the checker follows it. A run of a handler and the evaluation of an invariant answer in their own way. */
+export interface Followed {
+  /** Takes one side of a condition, or refuses. */
+  decide(condition: BoolTerm): boolean;
+  /** Says that a proof needs this to hold here. */
+  oblige(description: string, holds: BoolTerm): void;
+  /** Whether the code is one condition for all rows. It cannot take a decision, so both sides of `&&` and `||` become one condition. */
+  readonly isOneCondition: boolean;
+}
+
+/** What a run does at one moment: it runs the code of the handler, it tries a right side that should not act, or it runs a filter. */
+type Stage =
+  | { readonly name: 'handler' }
+  | { readonly name: 'trial' }
+  /** The filter runs on rows that are known to exist. */
+  | { readonly name: 'filter'; readonly rowsExist: readonly BoolTerm[] };
+
+/** Ends a trial: the code needs a decision, or it reached a function of the app. */
+class TrialEnded extends Error {}
+
 /**
  * What a handler may do with its run: it takes decisions, and it adds facts.
  * Only `Execution.open` gives it, and only until the handler answers. So ask for it at each use, and never keep it.
  */
-export class OpenRun {
+export class OpenRun implements Followed {
   readonly path: BoolTerm[] = [];
   readonly obligations: Obligation[] = [];
   readonly #execution: Execution;
   readonly #decisions: Decisions;
   #rowDecider: RowDecider | undefined;
-  readonly #context: BoolTerm[] = [];
-  #plain = 0;
+  #stage: Stage = { name: 'handler' };
 
   constructor(execution: Execution, decisions: Decisions) {
     this.#execution = execution;
@@ -72,7 +91,8 @@ export class OpenRun {
 
   /** A condition on a symbolic value: take one side now; a later run takes the other side. */
   decide(condition: BoolTerm): boolean {
-    if (this.#plain > 0) this.#execution.giveUp('a filter must be a plain condition, without "if" or "? :"');
+    if (this.#stage.name === 'filter') this.#execution.giveUp('a filter must be a plain condition, without "if", "? :" or a write behind "&&" or "||"');
+    if (this.#stage.name === 'trial') throw new TrialEnded();
     if (this.#rowDecider) return this.#rowDecider.decide(condition);
     const taken = this.#decisions.take();
     this.path.push(taken ? condition : this.#execution.smt.not(condition));
@@ -85,19 +105,41 @@ export class OpenRun {
   }
 
   oblige(description: string, holds: BoolTerm): void {
-    this.obligations.push(new Obligation(description, holds, [...this.path, ...this.#context, ...(this.#rowDecider?.conditions() ?? [])]));
+    this.obligations.push(new Obligation(description, holds, [...this.path, ...this.#rowsExist, ...(this.#rowDecider?.conditions() ?? [])]));
   }
 
   /** Runs a filter on a row that is known to exist. A filter may not ask a yes-or-no question. */
   plainly<Result>(rowExists: BoolTerm, work: () => Result): Result {
-    this.#plain += 1;
-    this.#context.push(rowExists);
+    const outer = this.#stage;
+    this.#stage = { name: 'filter', rowsExist: [...this.#rowsExist, rowExists] };
     try {
       return work();
     } finally {
-      this.#context.pop();
-      this.#plain -= 1;
+      this.#stage = outer;
     }
+  }
+
+  /**
+   * Runs code that should not act, before it is known whether JavaScript runs it.
+   * Gives nothing when the code needs a decision, throws, or reaches a function of the app, such as a getter: the trial ends before the first statement of that function.
+   */
+  attempt(work: () => unknown): unknown {
+    const outer = this.#stage;
+    this.#stage = { name: 'trial' };
+    try {
+      return work();
+    } catch (error) {
+      if (error instanceof GaveUp) throw error;
+      // Nothing is lost: the code runs again on the paths where JavaScript runs it, and it throws there.
+      return undefined;
+    } finally {
+      this.#stage = outer;
+    }
+  }
+
+  /** A function of the app starts. It can act, so it ends a trial. */
+  enter(): void {
+    if (this.#stage.name === 'trial') throw new TrialEnded();
   }
 
   /** While a loop over rows runs, it answers the questions. */
@@ -105,8 +147,41 @@ export class OpenRun {
     this.#rowDecider = rowDecider;
   }
 
+  get isOneCondition(): boolean {
+    return this.#stage.name === 'filter';
+  }
+
   get inRowLoop(): boolean {
     return this.#rowDecider !== undefined;
+  }
+
+  /** That the rows of the filters that run now exist. */
+  get #rowsExist(): readonly BoolTerm[] {
+    return this.#stage.name === 'filter' ? this.#stage.rowsExist : [];
+  }
+}
+
+/** An invariant is one condition for all rows. The rules of whole numbers do not hold a proof back here: no request computes these values. */
+class OpenInvariant implements Followed {
+  readonly isOneCondition = true;
+
+  decide(): never {
+    return refuse('an invariant must be a plain condition, without "if", "? :" or a write behind "&&" or "||"');
+  }
+
+  oblige(): void {}
+}
+
+/** One evaluation of one invariant. Code that it started and that goes on after it is not part of it. */
+class InvariantEvaluation {
+  #open: OpenInvariant | undefined = new OpenInvariant();
+
+  open(use: string): OpenInvariant {
+    return this.#open ?? refuseStranger(use);
+  }
+
+  close(): void {
+    this.#open = undefined;
   }
 }
 
@@ -166,11 +241,14 @@ export class Execution {
 
   /** The entry of one function of the app. The calls have their own limit, so a loop that is short enough may call a function in each turn. */
   enter(): void {
+    this.#run.enter();
     this.#calls -= 1;
     if (this.#calls < 0) this.giveUp('the app called its functions more than 1,000 times in one run, as a deep or endless recursion does');
   }
 
+  /** The handler threw. A refusal of code outside the run, such as a worker that gave its error to the handler, ends the run here. */
   failed(error: unknown): void {
+    if (error instanceof Unsupported) this.abandon(error.message);
     this.#failure = error;
   }
 
@@ -195,20 +273,44 @@ export class Execution {
   }
 }
 
-/** Finds the run that the current code belongs to, across every `await`. */
+/** Finds the run or the invariant that the current code belongs to, across every `await`. Code can belong to neither: a worker that the module of an app started. */
 export class Executions {
-  readonly #storage = new AsyncLocalStorage<Execution>();
+  readonly #storage = new AsyncLocalStorage<Execution | InvariantEvaluation>();
 
   run<Result>(execution: Execution, work: () => Result): Result {
     return this.#storage.run(execution, work);
   }
 
+  /** Evaluates an invariant on symbolic values. */
+  evaluate<Result>(invariant: () => Result): Result {
+    const evaluation = new InvariantEvaluation();
+    try {
+      return this.#storage.run(evaluation, invariant);
+    } finally {
+      evaluation.close();
+    }
+  }
+
+  /** The run that the current code belongs to. Nothing is there for an invariant, a replay, a module that loads and a worker, so its absence does not say which of them runs. */
   current(): Execution | undefined {
-    return this.#storage.getStore();
+    const current = this.#storage.getStore();
+    return current instanceof Execution ? current : undefined;
+  }
+
+  /**
+   * The run or the invariant that the current code belongs to. It refuses code that belongs to neither.
+   * @param use what the code uses, such as `a condition`. The reason names it.
+   */
+  open(use: string): OpenRun | OpenInvariant {
+    return this.#storage.getStore()?.open(use) ?? refuseStranger(use);
   }
 }
 
 export const executions = new Executions();
+
+function refuseStranger(use: string): never {
+  return refuse(`code that belongs to no run of a handler used ${use}`);
+}
 
 /** Stops at code that the checker cannot follow. It never guesses. */
 export function refuse(reason: string): never {

@@ -23,7 +23,7 @@ test('census: a recursion that ends on its first path gets an answer, and is not
   assert.match(stdout, /^0 of 1 constructs are wrong/);
 });
 
-test('census: a file with an await on the right of && loads after the rewrite, and is not SILENT', { todo: '#11514' }, async () => {
+test('census: a file with an await on the right of && loads after the rewrite, and is not SILENT', async () => {
   const { stdout } = await run(process.execPath, [...judge, 'an await on the right of &&'], limits);
 
   assert.match(stdout, /^0 of 1 constructs are wrong/);

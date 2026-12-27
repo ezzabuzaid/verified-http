@@ -6,7 +6,7 @@ import { NamedRowsView, SymbolicView } from '../store/symbolic/symbolic-view.ts'
 import type { TableState } from '../store/symbolic/table-state.ts';
 import type { AnyRow, TableView } from '../store/table.ts';
 import { conditionTerm } from '../symbolic/symbolic-boolean.ts';
-import { Unsupported } from './execution.ts';
+import { executions, Unsupported } from './execution.ts';
 import type { InputShape } from './input-shape.ts';
 import type { Route, SymbolicRun, SymbolicRunner } from './symbolic-runner.ts';
 import { Counterexample, Proved, Unknown, Violated } from './verdict.ts';
@@ -98,7 +98,7 @@ export class RouteProver {
     if (aboutNamedRows instanceof Unsatisfiable) return undefined;
     const candidate = aboutNamedRows instanceof Satisfiable ? aboutNamedRows : undefined;
     const after = new SymbolicView(this.#smt, this.#schema, this.#after(run));
-    const holdsAfter = conditionTerm(this.#smt, this.#invariant(name)(after.tables()));
+    const holdsAfter = this.#holds(name, after.tables());
     const aboutAllRows = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...run.execution.path, this.#smt.not(holdsAfter)], candidate ? 5_000_000 : 20_000_000);
     if (aboutAllRows instanceof Unsatisfiable) return undefined;
     if (aboutAllRows instanceof Satisfiable) return new Violated(this.#counterexample(run, aboutAllRows));
@@ -116,9 +116,9 @@ export class RouteProver {
       for (let index = 0, cases = 1; index < cases; index += 1) {
         const view = new NamedRowsView(this.#smt, this.#schema, index);
         const named = (table: string): readonly IntTerm[] => [...run.database.touched(table), ...run.database.noted(), ...(view.suspects.get(table) ?? [])];
-        const holdsAfter = conditionTerm(this.#smt, this.#invariant(name)(view.refuted(this.#after(run), named)));
+        const holdsAfter = this.#holds(name, view.refuted(this.#after(run), named));
         const before = view.assumed(run.database.before(), named);
-        const hold = Object.keys(this.#invariants).map((each) => conditionTerm(this.#smt, this.#invariant(each)(before)));
+        const hold = Object.keys(this.#invariants).map((each) => this.#holds(each, before));
         const statements = [...run.requestFacts(), ...run.database.wellFormedAt(named), ...hold, ...premises.lemmas, ...run.execution.path, ...view.sideConditions, this.#smt.not(holdsAfter)];
         // Decimal numbers are slow for the solver: the case of examples/ledger.ts takes 19 to 56 million steps, which can be half a minute.
         const answer = await this.#smt.solve(statements, 60_000_000);
@@ -134,7 +134,7 @@ export class RouteProver {
 
   #premises(run: SymbolicRun): Premises {
     const before = new SymbolicView(this.#smt, this.#schema, run.database.before());
-    const hold = Object.keys(this.#invariants).map((name) => conditionTerm(this.#smt, this.#invariant(name)(before.tables())));
+    const hold = Object.keys(this.#invariants).map((name) => this.#holds(name, before.tables()));
     const rowFacts = [...before.rowFacts, ...run.database.schemaFacts()];
     const lemmas = [...run.database.before()].flatMap(([table, state]) =>
       this.#lemmas.facts(this.#schema.table(table), state, rowFacts.filter((fact) => fact.table === table), run.database.touched(table), run.database.noted()),
@@ -170,9 +170,10 @@ export class RouteProver {
     return new Counterexample(inputs, run.status, rows, values);
   }
 
-  #invariant(name: string): AnyInvariant {
+  /** The statement that an invariant holds in one state. */
+  #holds(name: string, tables: Parameters<AnyInvariant>[0]): BoolTerm {
     const invariant = this.#invariants[name];
     if (!invariant) throw new TypeError(`no invariant "${name}"`);
-    return invariant;
+    return conditionTerm(this.#smt, executions.evaluate(() => invariant(tables)));
   }
 }

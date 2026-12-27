@@ -1,10 +1,11 @@
 import { RowSweep } from '../store/symbolic/row-sweep.ts';
 import type { LoopFacts } from '../store/symbolic/row-sweep.ts';
 import { assertUsable, asSymbolic } from '../symbolic/symbolic.ts';
+import type { Side, Symbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
 import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
-import { executions, refuse } from './execution.ts';
+import { executions, OpenRun, refuse } from './execution.ts';
 import type { Executions } from './execution.ts';
 import { replayBudget, replayClock } from './manual-clock.ts';
 import type { ManualClock, StepBudget } from './manual-clock.ts';
@@ -27,6 +28,9 @@ const PLAIN: Readonly<Record<string, Binary>> = {
   '==': (left, right) => left == right,
   '!=': (left, right) => left != right,
 };
+
+/** The operators that give a new whole number. JavaScript rounds it when it is too large. */
+const ROUNDING = new Set(['+', '-', '*']);
 
 /** A name from outside the app, such as `fetch` or a function of `node:fs`. Any use of it ends the run. */
 class Outside {
@@ -51,6 +55,17 @@ class Outside {
   }
 }
 
+/** The place that a compound assignment such as `o.a += 1` reads once and writes once. */
+class Reference {
+  readonly old: unknown;
+  readonly write: (value: unknown) => void;
+
+  constructor(old: unknown, write: (value: unknown) => void) {
+    this.old = old;
+    this.write = write;
+  }
+}
+
 /**
  * JavaScript cannot give `>` or `if` a meaning for a symbolic value.
  * So the checker rewrites an app before it loads it: `a > b` becomes `$.op('>', a, b)`,
@@ -62,6 +77,8 @@ export class Operators {
   readonly #clock: ManualClock;
   readonly #budget: StepBudget;
   readonly #outside = new WeakSet<object>();
+  /** The left side that `goesOn` stopped at. `kept` is the very next call, so one place is enough. */
+  #kept: unknown;
 
   constructor(runs: Executions, clock: ManualClock, budget: StepBudget) {
     this.#executions = runs;
@@ -73,9 +90,9 @@ export class Operators {
     this.#usable(left);
     this.#usable(right);
     const symbolicLeft = asSymbolic(left);
-    if (symbolicLeft) return symbolicLeft.binary(operator, right, 'left');
+    if (symbolicLeft) return this.#binary(symbolicLeft, operator, right, 'left');
     const symbolicRight = asSymbolic(right);
-    if (symbolicRight) return symbolicRight.binary(operator, left, 'right');
+    if (symbolicRight) return this.#binary(symbolicRight, operator, left, 'right');
     const plain = PLAIN[operator];
     return plain ? plain(left, right) : refuse(`the operator "${operator}"`);
   }
@@ -86,22 +103,84 @@ export class Operators {
     return asSymbolic(value) ? refuse('"!" on a value that is not a condition') : !value;
   }
 
-  and(left: unknown, right: () => unknown): unknown {
-    this.#usable(left);
-    if (left instanceof SymbolicBoolean) return left.and(right());
-    return asSymbolic(left) ? refuse('"&&" on a value that is not a condition') : left && right();
+  /** `-value`. It is not `0 - value`: that gives 0 for 0, where `-value` gives -0, and it cannot take a BigInt. */
+  negate(value: any): unknown {
+    this.#usable(value);
+    const symbolic = asSymbolic(value);
+    return symbolic ? this.#binary(symbolic, '-', -0, 'right') : -value;
   }
 
+  /** `left && right`, where the right side can act. */
+  and(left: unknown, right: () => unknown): unknown {
+    if (left instanceof SymbolicBoolean && this.#isOneCondition(left)) return left.and(right());
+    return this.goesOn('&&', left) ? right() : this.kept();
+  }
+
+  /** `left || right`, where the right side can act. */
   or(left: unknown, right: () => unknown): unknown {
+    if (left instanceof SymbolicBoolean && this.#isOneCondition(left)) return left.or(right());
+    return this.goesOn('||', left) ? right() : this.kept();
+  }
+
+  /** `left && right`, where the right side only compares. Both sides stay one condition, so a handler takes no decision here. */
+  quietAnd(left: unknown, right: () => unknown): unknown {
+    if (left instanceof SymbolicBoolean) {
+      const other = this.#tried(right);
+      if (other !== undefined) return left.and(other);
+    }
+    return this.and(left, right);
+  }
+
+  /** `left || right`, where the right side only compares. */
+  quietOr(left: unknown, right: () => unknown): unknown {
+    if (left instanceof SymbolicBoolean) {
+      const other = this.#tried(right);
+      if (other !== undefined) return left.or(other);
+    }
+    return this.or(left, right);
+  }
+
+  /** Whether `left && …` or `left || …` runs its right side. A handler takes a decision here, so the right side runs on one path only. */
+  goesOn(operator: '&&' | '||', left: unknown): boolean {
     this.#usable(left);
-    if (left instanceof SymbolicBoolean) return left.or(right());
-    return asSymbolic(left) ? refuse('"||" on a value that is not a condition') : left || right();
+    if (asSymbolic(left) && !(left instanceof SymbolicBoolean)) refuse(`"${operator}" on a value that is not a condition`);
+    // On its path a decided condition is plain true or false, so nothing asks it again.
+    const value = left instanceof SymbolicBoolean ? this.#decide(left) : left;
+    const goesOn = operator === '&&' ? Boolean(value) : !value;
+    if (!goesOn) this.#kept = value;
+    return goesOn;
+  }
+
+  /** The result of `&&` or `||` when its right side does not run. */
+  kept(): unknown {
+    const value = this.#kept;
+    this.#kept = undefined;
+    return value;
+  }
+
+  /** The place `object[key]`. A compound assignment reads it before its right side runs. */
+  ref(object: any, key: any): Reference {
+    return new Reference(object[key], (value) => {
+      object[key] = value;
+    });
+  }
+
+  /** A place that only the code of a class can reach: `o.#a` or `super[k]`. */
+  refBy<Part>(part: Part, read: (part: Part) => unknown, write: (part: Part, value: unknown) => void): Reference {
+    return new Reference(read(part), (value) => write(part, value));
+  }
+
+  /** `o.a += 1` is `write(ref(o, 'a'), '+', 1)`. */
+  write(reference: Reference, operator: string, right: unknown): unknown {
+    const value = this.op(operator, reference.old, right);
+    reference.write(value);
+    return value;
   }
 
   /** The condition of an `if`, a `? :` or a loop. */
   branch(condition: unknown): boolean {
     this.#usable(condition);
-    if (condition instanceof SymbolicBoolean) return (this.#executions.current() ?? refuse('an invariant must be a plain condition, without "if" or "? :"')).open('a condition').decide(condition.term);
+    if (condition instanceof SymbolicBoolean) return this.#decide(condition);
     return asSymbolic(condition) ? refuse('a condition on a value that is not true or false') : Boolean(condition);
   }
 
@@ -144,7 +223,31 @@ export class Operators {
     return new Outside(name, this.#outside).standIn();
   }
 
+  /** A proof must show that whole numbers stay exact. Only a run asks for that, so code that belongs to no run may not compute with them. */
+  #binary(symbolic: Symbolic, operator: string, other: unknown, side: Side): unknown {
+    if (symbolic instanceof SymbolicInteger && ROUNDING.has(operator)) this.#executions.open('whole-number arithmetic');
+    return symbolic.binary(operator, other, side);
+  }
+
+  #decide(condition: SymbolicBoolean): boolean {
+    return this.#executions.open('a condition').decide(condition.term);
+  }
+
+  /** The condition that a right side gives in a handler, when it gives one without a decision and without an act. An invariant and a filter need no trial. */
+  #tried(right: () => unknown): SymbolicBoolean | boolean | undefined {
+    const open = this.#executions.open('a condition');
+    if (!(open instanceof OpenRun) || open.isOneCondition) return undefined;
+    const value = open.attempt(right);
+    return value instanceof SymbolicBoolean || typeof value === 'boolean' ? value : undefined;
+  }
+
+  #isOneCondition(left: SymbolicBoolean): boolean {
+    this.#usable(left);
+    return this.#executions.open('a condition').isOneCondition;
+  }
+
   #usable(value: unknown): void {
+    // Only a run can be over. Comparing a value means the same in an invariant and in a worker, so nothing is refused there.
     if (asSymbolic(value)) this.#executions.current()?.open('a value of the request or of a row');
     assertUsable(value);
     if ((typeof value === 'object' || typeof value === 'function') && value !== null && this.#outside.has(value)) refuse('the handler uses a value from outside the store');

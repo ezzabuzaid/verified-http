@@ -6,6 +6,16 @@ import { InterruptedCheck } from '../src/check/check-result.ts';
 
 const file = join(import.meta.dirname, 'apps/hidden-bugs.ts');
 
+void test('hidden bugs: a parameter with the name $ does not hide the checker, so the bug behind it is found', async () => {
+  const check = new AppCheck(file, 2);
+
+  const result = await check.check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  const labels = result.routes.find((route) => route.path === '/behind-dollar-parameter')?.findings.map((finding) => finding.label);
+  assert.deepEqual(labels, ['VIOLATED']);
+});
+
 // The routes below are only worth something when the checker finds their bug as soon as nothing hides it.
 void test('hidden bugs: the bug with nothing before it is found', async () => {
   const check = new AppCheck(file, 2);
@@ -17,8 +27,8 @@ void test('hidden bugs: the bug with nothing before it is found', async () => {
   assert.deepEqual(labels, ['VIOLATED']);
 });
 
-// Each route has the same bug, so PROVED is wrong. Today the checker says PROVED for all fifteen.
-// UNKNOWN is right only when its reason names the construct: a time limit or a refusal of something else says nothing about it.
+// Each route has the same bug, so PROVED is wrong. Today the checker says PROVED for all fourteen.
+// UNKNOWN is right only when its reason names the construct: a step limit or a refusal of something else says nothing about it.
 void test.each(
   [
     { construct: 'a method of a text', path: '/behind-text-method', named: /toUpperCase/ },
@@ -36,8 +46,6 @@ void test.each(
     { construct: 'a zod schema in the handler', path: '/behind-zod', named: /safeParse|\bzod\b/ },
     { construct: 'another name for Date', path: '/behind-date-alias', named: /\bDate\b/ },
     { construct: 'performance.now', path: '/behind-performance-now', named: /performance/ },
-    // "$.op is not a function" is the fault itself, not a refusal that names the parameter.
-    { construct: 'a parameter with the name $', path: '/behind-dollar-parameter', named: /\$(?!\.)/ },
   ],
   ({ construct, path, named }) =>
     test(`hidden bugs: the bug behind ${construct} is found, or the refusal names it`, { todo: '#11514' }, async () => {

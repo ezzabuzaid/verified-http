@@ -6,6 +6,10 @@ const OPERATORS = new Map<ts.SyntaxKind, string>([
   [K.LessThanToken, '<'], [K.LessThanEqualsToken, '<='], [K.GreaterThanToken, '>'], [K.GreaterThanEqualsToken, '>='],
   [K.EqualsEqualsEqualsToken, '==='], [K.ExclamationEqualsEqualsToken, '!=='], [K.EqualsEqualsToken, '=='], [K.ExclamationEqualsToken, '!='],
 ]);
+const COMPARISONS = new Set<ts.SyntaxKind>([
+  K.LessThanToken, K.LessThanEqualsToken, K.GreaterThanToken, K.GreaterThanEqualsToken,
+  K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken,
+]);
 const COMPOUND = new Map<ts.SyntaxKind, string>([[K.PlusEqualsToken, '+'], [K.MinusEqualsToken, '-'], [K.AsteriskEqualsToken, '*'], [K.SlashEqualsToken, '/']]);
 /** Globals that reach outside the store. A handler that uses one cannot be followed. */
 const OUTSIDE = new Set(['fetch', 'process', 'globalThis', 'require', 'eval', 'Function', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'crypto', 'navigator', 'WebSocket', 'XMLHttpRequest']);
@@ -15,10 +19,10 @@ const PURE = new Set(['Date', 'Math', 'Number', 'String', 'Boolean']);
 const ALLOWED_IMPORT = /^(\.|hono$|hono\/|zod$|zod\/)/;
 
 /** The leftmost name of `a.b.c(d)[e]`. */
-function rootName(node: ts.Node): string | undefined {
-  if (ts.isIdentifier(node)) return node.text;
+function rootOf(node: ts.Node): ts.Identifier | undefined {
+  if (ts.isIdentifier(node)) return node;
   if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isCallExpression(node) || ts.isNonNullExpression(node) || ts.isParenthesizedExpression(node) || ts.isAwaitExpression(node)) {
-    return rootName(node.expression);
+    return rootOf(node.expression);
   }
   return undefined;
 }
@@ -34,15 +38,105 @@ function makesCall(node: ts.Node): boolean {
   return ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node) || (ts.forEachChild(node, makesCall) ?? false);
 }
 
+/** Whether an expression itself waits: `await` and `yield` must stay in the function that they stand in. */
+function waits(node: ts.Node): boolean {
+  // Of a function inside the expression, only a computed name runs with the expression.
+  if (ts.isFunctionLike(node)) return node.name !== undefined && waits(node.name);
+  return ts.isAwaitExpression(node) || ts.isYieldExpression(node) || (ts.forEachChild(node, waits) ?? false);
+}
+
+/** An expression without the parentheses and the types around it. */
+function bare(expression: ts.Expression): ts.Expression {
+  const isWrapped = ts.isParenthesizedExpression(expression) || ts.isNonNullExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isTypeAssertionExpression(expression);
+  return isWrapped ? bare(expression.expression) : expression;
+}
+
+/** What an assignment, a `++` or a `--` writes to. */
+function writtenBy(node: ts.Node): ts.Expression | undefined {
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment) return node.left;
+  const isStep = (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === K.PlusPlusToken || node.operator === K.MinusMinusToken);
+  return isStep ? node.operand : undefined;
+}
+
+/** Whether a write stands in an expression. A function in it counts too, because the expression can call it. */
+function writes(node: ts.Node): boolean {
+  return writtenBy(node) !== undefined || ts.isDeleteExpression(node) || (ts.forEachChild(node, writes) ?? false);
+}
+
+/** Whether an expression is made only of comparisons, `!`, `&&`, `||`, names, properties of names and literals. Every other form counts as one that can act. */
+function onlyCompares(expression: ts.Expression): boolean {
+  const node = bare(expression);
+  if (ts.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    const isCondition = COMPARISONS.has(operator) || operator === K.AmpersandAmpersandToken || operator === K.BarBarToken;
+    return isCondition && onlyCompares(node.left) && onlyCompares(node.right);
+  }
+  if (ts.isPrefixUnaryExpression(node)) {
+    if (node.operator === K.ExclamationToken) return onlyCompares(node.operand);
+    return node.operator === K.MinusToken && ts.isNumericLiteral(node.operand);
+  }
+  return isNameOrProperty(node) || ts.isNumericLiteral(node) || ts.isBigIntLiteral(node) || ts.isStringLiteralLike(node) || node.kind === K.TrueKeyword || node.kind === K.FalseKeyword || node.kind === K.NullKeyword;
+}
+
+/** `a` and `a.b.c`. */
+function isNameOrProperty(expression: ts.Expression): boolean {
+  const node = bare(expression);
+  return ts.isIdentifier(node) || (ts.isPropertyAccessExpression(node) && isNameOrProperty(node.expression));
+}
+
+/** `declare const x` and `import type { x }` make no variable. They only give a type to one that exists already. */
+function isOnlyType(declaration: ts.Declaration): boolean {
+  return ts.isTypeOnlyImportDeclaration(declaration) || ts.findAncestor(declaration, (node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === K.DeclareKeyword)) !== undefined;
+}
+
+/** Tells a global of JavaScript from a variable of the app with the same name. TypeScript finds the variable that a name means. */
+class Names {
+  readonly #checker: ts.TypeChecker;
+
+  constructor(file: ts.SourceFile) {
+    const host: ts.CompilerHost = {
+      getSourceFile: () => file,
+      getDefaultLibFileName: () => '',
+      getCurrentDirectory: () => '',
+      getCanonicalFileName: (name) => name,
+      getNewLine: () => '\n',
+      useCaseSensitiveFileNames: () => true,
+      fileExists: () => false,
+      readFile: () => undefined,
+      writeFile: () => {},
+    };
+    // The file is the whole program. So a name without a declaration in it is a global.
+    this.#checker = ts.createProgram([file.fileName], { noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.ESNext }, host).getTypeChecker();
+  }
+
+  isGlobal(name: ts.Identifier): boolean {
+    return (this.#checker.getSymbolAtLocation(name)?.declarations ?? []).every(isOnlyType);
+  }
+}
+
 /** Rewrites one file. It keeps the parameters of the functions around the current node. */
 class FileRewrite {
   readonly #context: ts.TransformationContext;
   readonly #factory: ts.NodeFactory;
+  readonly #names: Names;
+  /** The name of the checker's object in this file. The printer writes a name that the file has nowhere, so no code of the app can hide it. */
+  readonly #operators: ts.Identifier;
   readonly #parameters: string[][] = [];
 
-  constructor(context: ts.TransformationContext) {
+  constructor(context: ts.TransformationContext, names: Names) {
     this.#context = context;
     this.#factory = context.factory;
+    this.#names = names;
+    this.#operators = context.factory.createUniqueName('$', ts.GeneratedIdentifierFlags.Optimistic | ts.GeneratedIdentifierFlags.FileLevel);
+  }
+
+  /** The whole file, with the import of the checker's object at its start. */
+  file(original: ts.SourceFile, operatorsUrl: string): ts.SourceFile {
+    const f = this.#factory;
+    const specifier = f.createImportSpecifier(false, f.createIdentifier('operators'), this.#operators);
+    const declaration = f.createImportDeclaration(undefined, f.createImportClause(undefined, undefined, f.createNamedImports([specifier])), f.createStringLiteral(operatorsUrl));
+    const rewritten = ts.visitEachChild(original, this.visit, this.#context);
+    return f.updateSourceFile(rewritten, [declaration, ...rewritten.statements]);
   }
 
   readonly visit = (original: ts.Node): ts.VisitResult<ts.Node> => {
@@ -61,7 +155,7 @@ class FileRewrite {
    */
   #counted(original: ts.Node, node: ts.Node): ts.Node {
     const f = this.#factory;
-    if (ts.isBlock(node) && ts.isFunctionLike(original.parent)) return f.updateBlock(node, [f.createExpressionStatement(this.#entry()), ...node.statements]);
+    if (ts.isBlock(node) && ts.isFunctionLike(original.parent)) return f.updateBlock(node, [f.createExpressionStatement(this.#call('enter', [])), ...node.statements]);
     if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
       return f.updateArrowFunction(node, node.modifiers, node.typeParameters, node.parameters, node.type, node.equalsGreaterThanToken, this.#entering(node.body));
     }
@@ -78,17 +172,17 @@ class FileRewrite {
 
   #rewritten(original: ts.Node, node: ts.Node): ts.Node {
     const f = this.#factory;
-    if (ts.isBinaryExpression(node)) {
+    if (ts.isBinaryExpression(node) && ts.isBinaryExpression(original)) {
       const operator = OPERATORS.get(node.operatorToken.kind);
       if (operator) return this.#call('op', [f.createStringLiteral(operator), node.left, node.right]);
       const compound = COMPOUND.get(node.operatorToken.kind);
-      if (compound) return f.createAssignment(node.left, this.#call('op', [f.createStringLiteral(compound), node.left, node.right]));
-      if (node.operatorToken.kind === K.AmpersandAmpersandToken) return this.#call('and', [node.left, this.#later(node.right)]);
-      if (node.operatorToken.kind === K.BarBarToken) return this.#call('or', [node.left, this.#later(node.right)]);
+      if (compound) return this.#compound(bare(node.left), compound, node.right);
+      if (node.operatorToken.kind === K.AmpersandAmpersandToken) return this.#logical('&&', original.right, node);
+      if (node.operatorToken.kind === K.BarBarToken) return this.#logical('||', original.right, node);
     }
     if (ts.isPrefixUnaryExpression(node) && node.operator === K.ExclamationToken) return this.#call('not', [node.operand]);
     if (ts.isPrefixUnaryExpression(node) && node.operator === K.MinusToken && !ts.isNumericLiteral(node.operand)) {
-      return this.#call('op', [f.createStringLiteral('-'), f.createNumericLiteral(0), node.operand]);
+      return this.#call('negate', [node.operand]);
     }
     if (ts.isIfStatement(node)) return f.updateIfStatement(node, this.#call('branch', [node.expression]), node.thenStatement, node.elseStatement);
     if (ts.isConditionalExpression(node)) return f.updateConditionalExpression(node, this.#call('branch', [node.condition]), node.questionToken, node.whenTrue, node.colonToken, node.whenFalse);
@@ -98,10 +192,65 @@ class FileRewrite {
     if (ts.isForOfStatement(node) && ts.isForOfStatement(original)) {
       return f.updateForOfStatement(node, node.awaitModifier, node.initializer, this.#call('iterate', [node.expression, this.#loopFacts(original)]), node.statement);
     }
-    if (ts.isCallExpression(original) && original.expression.getText() === 'Date.now' && ts.isCallExpression(node)) return this.#call('now', []);
-    if (ts.isNewExpression(original) && original.expression.getText() === 'Date' && ts.isNewExpression(node)) return this.#call('date', [...(node.arguments ?? [])]);
-    if (ts.isPropertyAccessExpression(original) && original.getText() === 'Math.random') return this.#call('outside', [f.createStringLiteral('Math.random')]);
+    if (ts.isCallExpression(original) && this.#isMemberOfGlobal(original.expression, 'Date', 'now')) return this.#call('now', []);
+    if (ts.isNewExpression(original) && this.#isGlobal(original.expression, 'Date') && ts.isNewExpression(node)) return this.#call('date', [...(node.arguments ?? [])]);
+    if (this.#isMemberOfGlobal(original, 'Math', 'random')) return this.#call('outside', [f.createStringLiteral('Math.random')]);
     return node;
+  }
+
+  #isGlobal(node: ts.Node, name: string): boolean {
+    return ts.isIdentifier(node) && node.text === name && this.#names.isGlobal(node);
+  }
+
+  #isMemberOfGlobal(node: ts.Node, global: string, member: string): boolean {
+    return ts.isPropertyAccessExpression(node) && node.name.text === member && this.#isGlobal(node.expression, global);
+  }
+
+  /**
+   * `a && b` and `a || b`. The right side runs only when it is needed, so it becomes a function: `$.and(a, () => b)`.
+   * A right side that only compares goes to `$.quietAnd`, where both sides stay one condition.
+   * An `await` or a `yield` cannot move into a function. A right side with one stays in its place: `($.goesOn("&&", a) ? await b : $.kept())`.
+   * That form always takes a decision. A right side that writes has it too, because an invariant and a filter refuse a decision.
+   */
+  #logical(operator: '&&' | '||', right: ts.Expression, node: ts.BinaryExpression): ts.Expression {
+    const f = this.#factory;
+    if (onlyCompares(right)) return this.#call(operator === '&&' ? 'quietAnd' : 'quietOr', [node.left, this.#later(node.right)]);
+    if (!waits(right) && !writes(right)) return this.#call(operator === '&&' ? 'and' : 'or', [node.left, this.#later(node.right)]);
+    const goesOn = this.#call('goesOn', [f.createStringLiteral(operator), node.left]);
+    return f.createParenthesizedExpression(f.createConditionalExpression(goesOn, undefined, node.right, undefined, this.#call('kept', [])));
+  }
+
+  /**
+   * `target += value`. The parts of the target run once: `f().a += 1` becomes `$.write($.ref(f(), "a"), "+", 1)`.
+   * A variable and `super.a` have no part that runs, so they stay an assignment.
+   */
+  #compound(target: ts.Expression, operator: string, value: ts.Expression): ts.Expression {
+    const f = this.#factory;
+    const reference = this.#reference(target);
+    if (reference) return this.#call('write', [reference, f.createStringLiteral(operator), value]);
+    return f.createAssignment(target, this.#call('op', [f.createStringLiteral(operator), target, value]));
+  }
+
+  #reference(target: ts.Expression): ts.Expression | undefined {
+    const f = this.#factory;
+    if (ts.isPropertyAccessExpression(target)) {
+      const { expression: object, name } = target;
+      if (ts.isPrivateIdentifier(name)) return this.#referenceBy(object, (each) => f.createPropertyAccessExpression(each, name));
+      return object.kind === K.SuperKeyword ? undefined : this.#call('ref', [object, f.createStringLiteral(name.text)]);
+    }
+    if (!ts.isElementAccessExpression(target)) return undefined;
+    if (target.expression.kind === K.SuperKeyword) return this.#referenceBy(target.argumentExpression, (key) => f.createElementAccessExpression(f.createSuper(), key));
+    return this.#call('ref', [target.expression, target.argumentExpression]);
+  }
+
+  /** `o.#a` and `super[k]` exist only in the code of their class. So the code reads and writes them itself: `$.refBy(o, (part) => part.#a, (part, value) => part.#a = value)`. */
+  #referenceBy(part: ts.Expression, member: (part: ts.Expression) => ts.Expression): ts.Expression {
+    const f = this.#factory;
+    const parameter = (name: string): ts.ParameterDeclaration => f.createParameterDeclaration(undefined, undefined, name);
+    const place = member(f.createIdentifier('part'));
+    const read = f.createArrowFunction(undefined, undefined, [parameter('part')], undefined, undefined, place);
+    const write = f.createArrowFunction(undefined, undefined, [parameter('part'), parameter('value')], undefined, undefined, f.createAssignment(place, f.createIdentifier('value')));
+    return this.#call('refBy', [part, read, write]);
   }
 
   /** `fetch(…)`, `process.env` and `new WebSocket(…)` reach outside the store. */
@@ -111,7 +260,7 @@ class FileRewrite {
       (ts.isCallExpression(parent) && parent.expression === identifier) ||
       (ts.isNewExpression(parent) && parent.expression === identifier) ||
       (ts.isPropertyAccessExpression(parent) && parent.expression === identifier);
-    return OUTSIDE.has(identifier.text) && isUsedAsValue ? this.#call('outside', [this.#factory.createStringLiteral(identifier.text)]) : identifier;
+    return OUTSIDE.has(identifier.text) && isUsedAsValue && this.#names.isGlobal(identifier) ? this.#call('outside', [this.#factory.createStringLiteral(identifier.text)]) : identifier;
   }
 
   /** An import of a module that the checker does not follow becomes a stand-in for each imported name. */
@@ -153,14 +302,13 @@ class FileRewrite {
     let exitsEarly = false;
     let callsOutside = false;
     const inspect = (node: ts.Node): void => {
-      const isAssignment = ts.isBinaryExpression(node) && node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment;
-      const isStep = (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === K.PlusPlusToken || node.operator === K.MinusMinusToken);
-      const target = isAssignment ? node.left : isStep ? node.operand : undefined;
-      if (target && !declared.has(rootName(target) ?? '')) assignsOuter = true;
+      const target = writtenBy(node);
+      if (target && !declared.has(rootOf(target)?.text ?? '')) assignsOuter = true;
       if (ts.isReturnStatement(node) || ts.isBreakStatement(node) || ts.isThrowStatement(node)) exitsEarly = true;
       if (ts.isCallExpression(node) && !isStoreCall(node.expression)) {
-        const root = rootName(node.expression) ?? '';
-        if (!declared.has(root) && !PURE.has(root)) callsOutside = true;
+        const root = rootOf(node.expression);
+        const isPure = root !== undefined && PURE.has(root.text) && this.#names.isGlobal(root);
+        if (!declared.has(root?.text ?? '') && !isPure) callsOutside = true;
       }
       ts.forEachChild(node, inspect);
     };
@@ -175,22 +323,17 @@ class FileRewrite {
   }
 
   #call(method: string, parameters: readonly ts.Expression[]): ts.CallExpression {
-    return this.#factory.createCallExpression(this.#factory.createPropertyAccessExpression(this.#factory.createIdentifier('$'), method), undefined, parameters);
+    return this.#factory.createCallExpression(this.#factory.createPropertyAccessExpression(this.#operators, method), undefined, parameters);
   }
 
-  /** `() => expression`: the right side of `&&` and `||` runs only when it is needed. */
+  /** `() => expression`. */
   #later(expression: ts.Expression): ts.Expression {
     return this.#factory.createArrowFunction(undefined, undefined, [], undefined, undefined, expression);
   }
 
-  /** `$calls.enter()`. A function can have a `$` of its own, and the entry must count there too, so it goes through a second name. */
-  #entry(): ts.CallExpression {
-    return this.#factory.createCallExpression(this.#factory.createPropertyAccessExpression(this.#factory.createIdentifier('$calls'), 'enter'), undefined, []);
-  }
-
-  /** `($calls.enter(), expression)`: an expression that runs as a function does, with its entry counted first. */
+  /** `($.enter(), expression)`: an expression that runs as a function does, with its entry counted first. */
   #entering(expression: ts.Expression): ts.Expression {
-    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#entry(), expression));
+    return this.#factory.createParenthesizedExpression(this.#factory.createComma(this.#call('enter', []), expression));
   }
 
   /** The body of a loop, with one step counted at its start. */
@@ -201,7 +344,8 @@ class FileRewrite {
 }
 
 /**
- * Rewrites the source of an app so that its operators and conditions go through `$`.
+ * Rewrites the source of an app so that its operators and conditions go through `$`, the checker's object.
+ * In a file that uses the name `$` itself, the object gets another name.
  * It also counts each step of a loop and each entry of a function, so that code without an end ends the run.
  * The result is plain JavaScript that also runs on plain values, where `$` does what the operator did.
  */
@@ -214,11 +358,10 @@ export class Rewriter {
 
   rewrite(source: string, fileName: string): string {
     const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-    const result = ts.transform(file, [(context) => (root) => ts.visitEachChild(root, new FileRewrite(context).visit, context)]);
+    const result = ts.transform(file, [(context) => (root) => new FileRewrite(context, new Names(root)).file(root, this.#operatorsUrl)]);
     const [transformed] = result.transformed;
     if (!transformed) throw new TypeError(`could not rewrite ${fileName}`);
     const typed = ts.createPrinter().printFile(transformed);
-    const plain = ts.transpileModule(typed, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, verbatimModuleSyntax: true } }).outputText;
-    return `import { operators as $, operators as $calls } from ${JSON.stringify(this.#operatorsUrl)};\n${plain}`;
+    return ts.transpileModule(typed, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, verbatimModuleSyntax: true } }).outputText;
   }
 }

@@ -1,12 +1,12 @@
 # The outcome of each pair of a kind of value and a construct. `npm run census:accept` writes this file.
-SILENT      | integer | let calls = 0; const o = { a: 1 }; const f = () => { calls += 1; return o; }; f().a += 1; return calls;
-SILENT      | integer | const f = ($: any) => $ === AA; return f(v);
-SILENT      | decimal | const f = ($: any) => $ === AA; return f(v);
-SILENT      | text    | const f = ($: any) => $ === AA; return f(v);
-SILENT      | truth   | const f = ($: any) => $ === AA; return f(v);
-SILENT      | date    | const f = ($: any) => $ === AA; return f(v);
-SILENT      | integer | const f = ($: any) => $ === AA; return f(AA);
-SILENT      | decimal | const f = ($: any) => $ === AA; return f(AA);
-SILENT      | text    | const f = ($: any) => $ === AA; return f(AA);
-SILENT      | truth   | const f = ($: any) => $ === AA; return f(AA);
-SILENT      | date    | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | integer | let calls = 0; const o = { a: 1 }; const f = () => { calls += 1; return o; }; f().a += 1; return calls;
+FOLLOWED    | integer | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | decimal | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | text    | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | truth   | const f = ($: any) => $ === AA; return f(v);
+REFUSED     | date    | const f = ($: any) => $ === AA; return f(v);
+FOLLOWED    | integer | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | decimal | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | text    | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | truth   | const f = ($: any) => $ === AA; return f(AA);
+FOLLOWED    | date    | const f = ($: any) => $ === AA; return f(AA);
