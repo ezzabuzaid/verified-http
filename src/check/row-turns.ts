@@ -25,11 +25,17 @@ export class RowTurns {
     return this.#turns.getStore();
   }
 
-  /** The code from here on belongs to a new turn. The body of a loop stands in the function of the app, so it cannot run as a function of its own. */
-  begin(): RowTurn {
+  /** The code from here on belongs to a new turn, until that ends. The body of a loop stands in the function of the app, so it cannot run as a function of its own. */
+  begin(): { end(): void } {
+    const outer = this.current();
     const turn = new RowTurn();
     this.#turns.enterWith(turn);
-    return turn;
+    return {
+      end: () => {
+        turn.end();
+        this.resume(outer);
+      },
+    };
   }
 
   /** The code from here on belongs to this turn, or to none. */

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from '@zukhruf/parameterized-test';
 import { startSmt } from '../../src/smt/smt.ts';
+import type { Smt } from '../../src/smt/smt.ts';
+import { SymbolicBoolean } from '../../src/symbolic/symbolic-boolean.ts';
+import { SymbolicDate } from '../../src/symbolic/symbolic-date.ts';
 import { SymbolicInteger } from '../../src/symbolic/symbolic-integer.ts';
+import { SymbolicString } from '../../src/symbolic/symbolic-string.ts';
 import { assertNeverAnother } from './async-javascript.ts';
 import type { AsyncOutcome } from './async-javascript.ts';
-import { pathsOf } from './paths.ts';
+import { pathsOf, show } from './paths.ts';
 
 const GET = 'const get = async (x) => x;';
 const ONLY = 'the interpreter follows a promise only in "await", in the "return" of an async function and in "await Promise.all(list)"';
@@ -280,14 +284,24 @@ void test('pending: a reason names the line of the code', async () => {
   assert.equal(refusal, `${LEFT} (orders.ts:3)`);
 });
 
-void test('pending: an await of an unknown value is refused', async () => {
-  const smt = await startSmt();
+// An unknown number, text, boolean or date has no `then`, so JavaScript gives it back as it is.
+void test.each(
+  [
+    { kind: 'whole number', unknown: (smt: Smt) => new SymbolicInteger(smt, smt.int('v'), undefined) },
+    { kind: 'text', unknown: (smt: Smt) => new SymbolicString(smt, smt.string('v'), undefined) },
+    { kind: 'boolean', unknown: (smt: Smt) => new SymbolicBoolean(smt, smt.bool('v'), undefined) },
+    { kind: 'date', unknown: (smt: Smt) => new SymbolicDate(smt, smt.int('v'), undefined) },
+  ],
+  ({ kind, unknown }) =>
+    test(`pending: an await of an unknown ${kind} gives that value`, async () => {
+      const smt = await startSmt();
+      const v = unknown(smt);
 
-  const endings = ['return await v;', 'return await Promise.all([v]);'].map((body) => pathsOf(smt, body, new SymbolicInteger(smt, smt.int('v'), undefined))[0]?.ending);
+      const endings = ['return await v;', 'const [one] = await Promise.all([v]); return one;'].map((body) => pathsOf(smt, body, v)[0]?.ending);
 
-  const refused = 'refuses: the interpreter does not await an unknown whole number (orders.ts:2)';
-  assert.deepEqual(endings, [refused, refused]);
-});
+      assert.deepEqual(endings, [`returns ${show(v)}`, `returns ${show(v)}`]);
+    }),
+);
 
 void test('pending: a helper gives an unknown value through its promise, once for each path', async () => {
   const smt = await startSmt();

@@ -21,6 +21,7 @@ import { binary, joined, sameValue, unary, unaryModel } from './operators.ts';
 import { outsideValues } from './outside-values.ts';
 import { holdsPending, Pending } from './pending.ts';
 import { changeObject, elementsOf, inheritedMethod } from './properties.ts';
+import { isTable, storeMethod } from './tables.ts';
 import type { Line } from './tree.ts';
 import { conditionOf, isPrimitive, kindOf, truth, use } from './values.ts';
 import type { Condition } from './values.ts';
@@ -108,7 +109,7 @@ export function methodOf(object: unknown, name: unknown): Method | undefined {
     };
   }
   const method = inheritedMethod(object, name);
-  return method && ((values, line) => callNative(method, object, values, line));
+  return method ? (values, line) => callNative(method, object, values, line) : storeMethod(object, name);
 }
 
 /** The value of a name that the app did not declare, such as `Math`. */
@@ -132,6 +133,7 @@ export function construct(called: unknown, values: readonly unknown[], line: Lin
 }
 
 function callNative(native: NativeFunction, receiver: unknown, values: readonly unknown[], line: Line, isNew = false): unknown {
+  if (values.some(isTable)) return refuse(`the interpreter does not give a table to ${native.name}${line.describe()}`);
   switch (native.kind) {
     case 'modelled':
       return callModelled(native, receiver, values, line);

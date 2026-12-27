@@ -30,7 +30,8 @@ export class PromisedTable implements Table<AnyRow> {
     return this.#table.delete(id);
   }
 
-  async where(filter: (row: AnyRow) => boolean): Promise<Iterable<AnyRow>> {
+  /** Rewritten code reads the rows with `for…of` only. The call guard has no model for the other functions of an iterator. */
+  async where(filter: (row: AnyRow) => boolean): Promise<IteratorObject<AnyRow, undefined>> {
     return this.#table.where(filter);
   }
 

@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { RowSweep } from '../store/symbolic/row-sweep.ts';
+import { sweepOf, SweptRows } from '../store/symbolic/swept-rows.ts';
 import { assertUsable, asSymbolic } from '../symbolic/symbolic.ts';
 import type { Side, Symbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
@@ -246,7 +246,7 @@ export class Operators {
 
   /** The thing that a `for…of` loop reads. */
   iterate(iterable: unknown): unknown {
-    return iterable instanceof RowSweep ? iterable.rows() : iterable;
+    return iterable instanceof SweptRows ? sweepOf(iterable).rows(rowTurns) : iterable;
   }
 
   /** One step of a `while`, `for` or `do` loop. */
@@ -339,7 +339,7 @@ export class Operators {
 
   #read(reads: Reading, result: unknown): unknown {
     if (reads === 'a condition') return this.branch(result);
-    if (reads === 'a list') return result instanceof RowSweep ? refuse('flatMap() takes the rows of where() apart, and their number is not known') : result;
+    if (reads === 'a list') return result instanceof SweptRows ? refuse('flatMap() takes the rows of where() apart, and their number is not known') : result;
     return this.#order(result);
   }
 

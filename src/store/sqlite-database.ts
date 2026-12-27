@@ -84,6 +84,7 @@ function stored(value: unknown): Stored {
   return typeof value === 'string' ? value : Number(value);
 }
 
+/** Every callback of the app gets the row alone, as its type says and as the checker gives it. A function of a list would also give it the place of the row and the list. */
 class SqliteTable implements Table<AnyRow> {
   readonly #schema: TableSchema;
   readonly #rows: SqliteRows;
@@ -118,14 +119,15 @@ class SqliteTable implements Table<AnyRow> {
     return this.#rows.delete(id);
   }
 
-  async where(filter: (row: AnyRow) => boolean): Promise<Iterable<AnyRow>> {
+  async where(filter: (row: AnyRow) => boolean): Promise<IteratorObject<AnyRow, undefined>> {
     this.#guard();
-    return this.#rows.all().filter(filter);
+    // The rows of this moment. `iterate()` of the statement would also give a row that the loop over them inserts.
+    return this.#rows.all().filter((row) => filter(row)).values();
   }
 
   async some(filter: (row: AnyRow) => boolean): Promise<boolean> {
     this.#guard();
-    return this.#rows.all().some(filter);
+    return this.#rows.all().some((row) => filter(row));
   }
 
   async sum(column: string, group?: Values): Promise<number> {
@@ -151,11 +153,11 @@ class SqliteTableView implements TableView<AnyRow> {
   }
 
   every(condition: (row: AnyRow) => boolean): boolean {
-    return this.#rows.all().every(condition);
+    return this.#rows.all().every((row) => condition(row));
   }
 
   some(condition: (row: AnyRow) => boolean): boolean {
-    return this.#rows.all().some(condition);
+    return this.#rows.all().some((row) => condition(row));
   }
 
   has(id: number): boolean {

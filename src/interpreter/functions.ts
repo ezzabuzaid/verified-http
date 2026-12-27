@@ -13,7 +13,8 @@ import type { FunctionExpression, FunctionTree } from './tree.ts';
 /** A function of the app. It is a real function, so JavaScript and the store can call it too. */
 export type AppFunction = (...values: unknown[]) => unknown;
 
-const appFunctions = new WeakSet<object>();
+/** Each function of the app, with the code that it runs. */
+const appFunctions = new WeakMap<object, FunctionTree>();
 
 function bindParameters({ parameters, rest, line }: FunctionTree, values: readonly unknown[], scope: Scope): void {
   // Every parameter is there from the start, so a default that reads a later one fails as in JavaScript.
@@ -74,6 +75,7 @@ function start(tree: FunctionTree, outer: Scope | undefined, values: readonly un
 
 function call(tree: FunctionTree, outer: Scope, values: readonly unknown[]): unknown {
   if (!tree.isAsync) return run(tree, outer, values, new Frame());
+  calls.startWork('calls an async function', tree.line);
   const pending = start(tree, outer, values);
   calls.current?.add(pending);
   return pending;
@@ -82,7 +84,7 @@ function call(tree: FunctionTree, outer: Scope, values: readonly unknown[]): unk
 /** The function that a declaration gives. */
 export function makeFunction(tree: FunctionTree, scope: Scope): AppFunction {
   const made: AppFunction = (...values) => call(tree, scope, values);
-  appFunctions.add(made);
+  appFunctions.set(made, tree);
   return made;
 }
 
@@ -98,6 +100,11 @@ export function makeFunctionOf({ name, function: tree }: FunctionExpression, sco
 
 export function isAppFunction(value: unknown): value is AppFunction {
   return typeof value === 'function' && appFunctions.has(value);
+}
+
+/** The code of a function of the app. Gives nothing for every other value. */
+export function treeOf(value: unknown): FunctionTree | undefined {
+  return typeof value === 'function' ? appFunctions.get(value) : undefined;
 }
 
 /** Calls the handler of a file and gives its result, as the host that awaits it sees it. An error of the app leaves it as `Thrown`. */

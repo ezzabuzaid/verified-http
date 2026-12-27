@@ -12,6 +12,8 @@ import { assigning, destinationOf } from './patterns.ts';
 import type { Destination } from './patterns.ts';
 import { holdsPending, Pending } from './pending.ts';
 import { assertNotThenable, deleteProperty, elementsOf, entriesOf, foreseeProperty, hasProperty, makeList, makeObject, propertyName, readProperty, writeProperty } from './properties.ts';
+import { rightSideFrame } from './row-frames.ts';
+import { Rows } from './rows.ts';
 import type { Scope } from './scope.ts';
 import type { Await, Call, Chain, Expression, Line, Logical, LogicalAssignment, LogicalOperator, Member, Name, New, Property, Spread, Template, Update } from './tree.ts';
 import { kindOf, truth } from './values.ts';
@@ -130,8 +132,18 @@ function askLeftSide(operator: LogicalOperator, value: unknown, { line }: Logica
   return { goesOn: false, value: value instanceof SymbolicBoolean ? holds : value };
 }
 
+/**
+ * `left && right` or `left || right` where the code is one condition for all rows, so nothing can decide the left side.
+ * JavaScript runs the right side for some rows only. So it may do nothing that somebody sees: `ConditionFrame` refuses a write to something older than it, and an error.
+ */
+function evaluateBothSides(operator: '&&' | '||', left: SymbolicBoolean, right: Expression, scope: Scope): unknown {
+  const other = calls.compute(rightSideFrame(operator), () => evaluate(right, scope), right.line);
+  return joined(operator, left, other) ?? refuse(`the right side of "${operator}" in a condition for all rows is no condition, but ${kindOf(other)}${right.line.describe()}`);
+}
+
 function evaluateLogical(expression: Logical, scope: Scope): unknown {
   const value = evaluate(expression.left, scope);
+  if (value instanceof SymbolicBoolean && expression.operator !== '??' && calls.isOneCondition) return evaluateBothSides(expression.operator, value, expression.right, scope);
   const both = value instanceof SymbolicBoolean ? foreseeJoined(expression, value, scope) : undefined;
   if (both) return both.value;
   const left = askLeftSide(expression.operator, value, expression);
@@ -267,9 +279,10 @@ function listOfAll(expression: Expression, scope: Scope): Expression | undefined
   return list && list.kind !== 'spread' && others.length === 0 ? list : undefined;
 }
 
-/** Refuses a value whose promise JavaScript would wait for, and one that nobody knows. */
+/** Refuses a value whose promise JavaScript would wait for, and an object of the checker. An unknown number, text, boolean or date has no `then`, so an `await` gives it as it is. */
 function assertAwaitable(value: unknown, line: Line): void {
-  if (asSymbolic(value) || outsideOf(value) === 'unknown value') refuse(`the interpreter does not await ${kindOf(value)}${line.describe()}`);
+  if (value instanceof Rows) refuse(`the interpreter does not await the rows of where()${line.describe()}`);
+  if (!asSymbolic(value) && outsideOf(value) === 'unknown value') refuse(`the interpreter does not await a row or a body${line.describe()}`);
   assertNotThenable(value, line);
 }
 

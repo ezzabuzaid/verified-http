@@ -1,5 +1,5 @@
 import { appErrors } from '../check/app-errors.ts';
-import { executions, refuse } from '../check/execution.ts';
+import { refuse } from '../check/execution.ts';
 import { AsyncFrame, calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import type { Completion } from './completion.ts';
@@ -9,6 +9,7 @@ import { binary } from './operators.ts';
 import { assigning, declaring, destinationOf } from './patterns.ts';
 import { Pending } from './pending.ts';
 import { elementsOf, namesOf } from './properties.ts';
+import { Rows } from './rows.ts';
 import { Scope } from './scope.ts';
 import { namesIn } from './tree.ts';
 import type { Branch, Catch, Expression, For, ForEach, Line, LoopTarget, Statement, Switch, Try, While } from './tree.ts';
@@ -44,13 +45,6 @@ export function executeAll(statements: readonly Statement[], scope: Scope): Comp
   return executeEach(statements, scope);
 }
 
-/** A loop that takes too many turns ends the run with the limit as its reason. */
-function countTurn(line: Line): void {
-  const execution = executions.current();
-  if (execution) execution.tick();
-  else refuse(`code that belongs to no run of a handler runs a loop, and nothing counts its turns${line.describe()}`);
-}
-
 /**
  * Runs the body of a loop once. Gives nothing when the loop goes on, and else how the loop ends.
  * @param labels the labels in front of the loop, which a `continue` can name
@@ -78,7 +72,7 @@ function executeWhile({ kind, condition, body, line }: While, scope: Scope, labe
   const goesOn = (): boolean => truth(evaluate(condition, scope), condition.line);
   if (kind === 'while' && !goesOn()) return NORMAL;
   do {
-    countTurn(line);
+    calls.countTurn(line);
     const end = executeTurn(body, scope, labels);
     if (end) return end;
   } while (goesOn());
@@ -90,7 +84,7 @@ function executeFor({ initial, condition, update, body, line }: For, scope: Scop
   if (initial) executeAll([initial], start);
   let turn = start.copy();
   while (!condition || truth(evaluate(condition, turn), condition.line)) {
-    countTurn(line);
+    calls.countTurn(line);
     const end = executeTurn(body, turn, labels);
     if (end) return end;
     turn = turn.copy();
@@ -110,20 +104,47 @@ function scopeOfTurn({ isConst, pattern }: Extract<LoopTarget, { kind: 'declared
   return turn;
 }
 
-function executeForEach({ over, target, source, body, line }: ForEach, scope: Scope, labels: readonly string[]): Completion {
+/** Gives the target of the loop its value and runs the body. */
+function executeTurnOn(each: unknown, { target, body }: ForEach, scope: Scope, labels: readonly string[]): Completion | undefined {
+  let turn = scope;
+  if (target.kind === 'declared') {
+    turn = scopeOfTurn(target, scope);
+    destinationOf(target.pattern, turn, declaring(turn)).write(each);
+  } else {
+    destinationOf(target.pattern, scope, assigning(scope)).write(each);
+  }
+  return executeTurn(body, turn, labels);
+}
+
+function executeForEach(loop: ForEach, scope: Scope, labels: readonly string[]): Completion {
+  const { over, target, source, line } = loop;
   const value = evaluate(source, sourceScope(target, scope));
+  if (over === 'elements' && value instanceof Rows) return executeForEachRow(value, loop, scope, labels);
   for (const each of over === 'elements' ? elementsOf(value, source.line) : namesOf(value, source.line)) {
-    countTurn(line);
-    let turn = scope;
-    if (target.kind === 'declared') {
-      turn = scopeOfTurn(target, scope);
-      destinationOf(target.pattern, turn, declaring(turn)).write(each);
-    } else {
-      destinationOf(target.pattern, scope, assigning(scope)).write(each);
-    }
-    const end = executeTurn(body, turn, labels);
+    calls.countTurn(line);
+    const end = executeTurnOn(each, loop, scope, labels);
     if (end) return end;
   }
+  return NORMAL;
+}
+
+/**
+ * A loop over the rows of a table. The store gives one row for all of them, once for each path through the body, and it says what the loop did when it is over.
+ * It refuses a loop that ends early. JavaScript drops such a refusal when the body threw, so the error of the app waits here until the loop is over.
+ */
+function executeForEachRow(rows: Rows, loop: ForEach, scope: Scope, labels: readonly string[]): Completion {
+  let thrown: Thrown | undefined;
+  for (const row of rows.turns(loop.source.line)) {
+    try {
+      const end = executeTurnOn(rows.valueOf(row, loop.source.line), loop, scope, labels);
+      if (end) return end;
+    } catch (error) {
+      if (!(error instanceof Thrown)) throw error;
+      thrown = error;
+      break;
+    }
+  }
+  if (thrown) throw thrown;
   return NORMAL;
 }
 

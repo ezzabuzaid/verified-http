@@ -1,11 +1,10 @@
 import { Decisions, executions, refuse } from '../../check/execution.ts';
 import type { RowDecider } from '../../check/execution.ts';
-import { rowTurns } from '../../check/row-turns.ts';
 import type { TableSchema } from '../../schema/database-schema.ts';
 import type { BoolTerm, IdMap, IntTerm, Smt, Term } from '../../smt/smt.ts';
 import { symbolicRecord } from '../../symbolic/symbolic.ts';
 import type { Scope } from '../../symbolic/symbolic.ts';
-import { conditionTerm } from '../../symbolic/symbolic-boolean.ts';
+import { conditionTerm, SymbolicBoolean } from '../../symbolic/symbolic-boolean.ts';
 import { SymbolicInteger } from '../../symbolic/symbolic-integer.ts';
 import { StoreRejection } from '../table.ts';
 import type { AnyRow } from '../table.ts';
@@ -26,6 +25,11 @@ class RowPath {
   }
 }
 
+/** The record that a front end keeps of the turns of a loop over rows. A turn begins before the body gets the row, and it ends when the body is done, however that ended. */
+export interface TurnRecord {
+  begin(): { end(): void };
+}
+
 /**
  * A `for…of` loop over the rows of a table of any size.
  * The body runs on one row that stands for every row: once for each path through the body.
@@ -41,12 +45,16 @@ export class RowSweep implements Scope, RowDecider {
   readonly #schema: TableSchema;
   readonly #id: IntTerm;
   readonly #row: AnyRow;
-  readonly #matches: BoolTerm;
+  /** Whether the row exists and passes the filter of `where()`, and each one that came after it. */
+  #matches: BoolTerm;
   /** Which rows existed at `where()`. */
   readonly #exists: IdMap<BoolTerm>;
   /** What the handler decided about every row that comes to a place of the body. Each path runs the body from its start, so it comes to the same places again. */
   readonly #aboutEveryRow = new Map<string, boolean>();
   #path: RowPath | undefined;
+  #isRead = false;
+  /** Whether the loop that runs now is not the first one over these rows. `where()` gives an iterator, and a real request finds no row left in one that it read before. So nothing that this loop does counts. */
+  #isReadAgain = false;
   #closed = false;
 
   constructor(smt: Smt, database: SymbolicDatabase, table: string, schema: TableSchema, filter: (row: AnyRow) => boolean) {
@@ -67,29 +75,51 @@ export class RowSweep implements Scope, RowDecider {
     return this.#closed;
   }
 
-  /** The rows as the rewritten `for…of` reads them: the one row, once for each path through the body. */
-  *rows(): Generator<AnyRow> {
+  /** Only the rows that also pass this filter are left. It reads each row as it was at `where()`. */
+  narrow(filter: (row: AnyRow) => boolean): void {
+    this.#matches = this.#smt.and(this.#matches, this.#says(filter));
+  }
+
+  /** Whether one of the rows passes. */
+  some(filter: (row: AnyRow) => boolean): SymbolicBoolean {
+    return new SymbolicBoolean(this.#smt, this.#smt.exists(this.#id, this.#smt.and(this.#matches, this.#says(filter))), undefined);
+  }
+
+  /** Whether each of the rows passes. */
+  every(filter: (row: AnyRow) => boolean): SymbolicBoolean {
+    return new SymbolicBoolean(this.#smt, this.#smt.forAll(this.#id, this.#smt.implies(this.#matches, this.#says(filter))), undefined);
+  }
+
+  #says(filter: (row: AnyRow) => boolean): BoolTerm {
+    return conditionTerm(this.#smt, this.#open().run.plainly(this.#matches, () => filter(this.#row)));
+  }
+
+  /**
+   * The rows as a `for…of` reads them: the one row, once for each path through the body.
+   * @param turns the record of the front end that runs the body
+   */
+  *rows(turns: TurnRecord): Generator<AnyRow> {
     const paths: RowPath[] = [];
-    const outer = rowTurns.current();
+    this.#isReadAgain = this.#isRead;
+    this.#isRead = true;
     let isAtItsEnd = false;
     const open = this.#open();
     // The end of the inner loop would end the outer one too, and what the outer body does after it would count once.
     if (open.activeSweep) refuse('a loop over rows inside another loop over rows is not followed');
     open.sweep(this);
-    // The handler can read the same rows again after it changed the table.
-    this.#aboutEveryRow.clear();
     try {
       for (let decisions: Decisions | undefined = new Decisions(); decisions; decisions = this.#path?.decisions.next()) {
         if (paths.length === 64) refuse('the body of a loop over rows has more than 64 paths');
         this.#path = new RowPath(decisions);
         paths.push(this.#path);
-        yield* this.#turn();
+        yield* this.#turn(turns);
       }
       isAtItsEnd = true;
     } finally {
-      rowTurns.resume(outer);
       this.#closed = true;
       this.#open().sweep(undefined);
+      // The body ran, because a reason that it gives names a line.
+      if (this.#isReadAgain) refuse('the rows of where() were read a second time, and a real request finds none left then: call where() again');
       // A `break`, a `return` or an error ends the loop here, on one path of the body. The other paths did not run, and which rows had their turn is not known.
       if (!isAtItsEnd) this.#stopEarly();
     }
@@ -112,8 +142,8 @@ export class RowSweep implements Scope, RowDecider {
   }
 
   /** The body on the one row, in a turn of its own. */
-  *#turn(): Generator<AnyRow> {
-    const turn = rowTurns.begin();
+  *#turn(turns: TurnRecord): Generator<AnyRow> {
+    const turn = turns.begin();
     try {
       yield this.#row;
     } finally {
@@ -180,6 +210,8 @@ export class RowSweep implements Scope, RowDecider {
 
   /** Whether a condition holds for every row that comes to this place of the body. The handler decides it, so another run takes the other answer. */
   #holdsForEveryRow(condition: BoolTerm): boolean {
+    // Nothing of this loop counts, so the body has a path for each side, and the handler needs none.
+    if (this.#isReadAgain) return false;
     const path = this.#current();
     const place = path.answers;
     let everyRow = this.#aboutEveryRow.get(place);
@@ -191,15 +223,6 @@ export class RowSweep implements Scope, RowDecider {
     }
     path.answers += everyRow ? 'every row,' : 'not every row,';
     return everyRow;
-  }
-
-  /** Array methods would need the number of rows, which is not known. */
-  get length(): never {
-    return refuse('the rows of where() have no known length: read them with a for…of loop, or use count()');
-  }
-
-  [Symbol.iterator](): never {
-    return refuse('read the rows of where() with a for…of loop');
   }
 
   /** The body can wait between two rows, and the handler can answer meanwhile. So each step asks again. */

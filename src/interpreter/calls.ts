@@ -1,9 +1,16 @@
+import { describeError } from '../check/ending.ts';
 import { executions, refuse } from '../check/execution.ts';
 import { ages } from './ages.ts';
 import type { Moment } from './ages.ts';
+import { Thrown } from './completion.ts';
 import { Pending } from './pending.ts';
 import type { Result } from './pending.ts';
+import { ConditionFrame, TurnFrame } from './row-frames.ts';
+import type { RowFrame } from './row-frames.ts';
 import type { Line } from './tree.ts';
+
+/** How many calls and turns of a loop an invariant may take. A run of a handler counts its own. */
+const MOST_STEPS = 1_000;
 
 /**
  * How many functions of the app can run inside each other. Each one takes room on the stack of the host, and a stack that is full ends the process or looks like an error of the app.
@@ -76,20 +83,29 @@ export class AsyncFrame extends Frame {
     this.#changedOlder = true;
   }
 
+  /** The code of this call, or of a call inside it, writes to the store. Every call can see that, and the store keeps the writes of one request in their order. */
+  changeStore(): void {
+    this.#changedOlder = true;
+  }
+
   end(result: Result): Pending {
     return new Pending(result, this.#changedOlder);
   }
 }
 
-/** The calls of the app that run now. */
+/** The calls of the app that run now, and the pieces of code in them that run once for all rows. */
 class Calls {
   readonly #frames: Frame[] = [];
+  readonly #rowFrames: RowFrame[] = [];
+  /** The calls and the turns that the invariant which runs now may still take. */
+  #stepsLeft = 0;
 
   run(frame: Frame, work: () => unknown): unknown {
     const execution = executions.current();
     const isOutermost = this.#frames.length === 0;
+    if (isOutermost) this.#stepsLeft = MOST_STEPS;
     if (execution) execution.enter();
-    else if (!isOutermost) refuse('code that belongs to no run of a handler calls a function of the app, and nothing counts its calls');
+    else if (!isOutermost && !this.#countForInvariant()) refuse('code that belongs to no run of a handler calls a function of the app, and nothing counts its calls');
     if (this.#frames.length === DEEPEST_CALL) refuse(`the app called its functions more than ${DEEPEST_CALL} deep, as an endless recursion does`);
     this.#frames.push(frame);
     try {
@@ -115,11 +131,79 @@ class Calls {
     throw new TypeError('the interpreter awaits in a function that is not async');
   }
 
+  /** One turn of a loop begins. A loop that takes too many ends the run with the limit as its reason. */
+  countTurn(line: Line): void {
+    const execution = executions.current();
+    if (execution) execution.tick();
+    else if (!this.#countForInvariant()) refuse(`code that belongs to no run of a handler runs a loop, and nothing counts its turns${line.describe()}`);
+  }
+
+  /** Takes one of the steps of the invariant that runs now. Gives false when none runs. */
+  #countForInvariant(): boolean {
+    if (executions.followed() !== 'an invariant') return false;
+    this.#stepsLeft -= 1;
+    if (this.#stepsLeft < 0) refuse(`an invariant took more than ${MOST_STEPS} calls and turns of a loop`);
+    return true;
+  }
+
   /**
-   * The app changes a variable, a list or an object. It is refused when code that JavaScript runs beside this code can see the change too early or too late.
+   * Runs code that must be one condition for all rows. An error of the app in it is refused: JavaScript meets it only for the rows that it runs the code for.
+   * @param line where the code stands
+   */
+  compute(frame: ConditionFrame, work: () => unknown, line: Line): unknown {
+    const end = this.#enter(frame);
+    try {
+      return work();
+    } catch (error) {
+      if (error instanceof Thrown) return frame.refuseTo(`ends with an error (${describeError(error.value)})`, line);
+      throw error;
+    } finally {
+      end();
+    }
+  }
+
+  /** A turn of a loop over rows begins: `RowSweep` says when, and when it ends. */
+  begin(): { end(): void } {
+    return { end: this.#enter(new TurnFrame()) };
+  }
+
+  #enter(frame: RowFrame): () => void {
+    this.#rowFrames.push(frame);
+    return () => {
+      if (this.#rowFrames.pop() !== frame) throw new TypeError('the interpreter ends a turn or a filter inside which another one still runs');
+    };
+  }
+
+  /** The filter, the invariant or the right side that runs now. It takes no decision. */
+  get #condition(): ConditionFrame | undefined {
+    return this.#rowFrames.findLast((frame) => frame instanceof ConditionFrame);
+  }
+
+  /** Whether the code that runs now is one condition for all rows, so `&&` and `||` in it are one condition too. */
+  get isOneCondition(): boolean {
+    return this.#condition !== undefined;
+  }
+
+  /**
+   * Something starts whose answer JavaScript gives later. A condition for all rows cannot wait.
+   * @param act what the code does, such as `calls an async function`
+   */
+  startWork(act: string, line: Line): void {
+    this.#condition?.refuseTo(act, line);
+  }
+
+  /** The app writes to the store. What the store allows inside a loop over rows is its own decision. */
+  changeStore(): void {
+    for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.changeStore();
+  }
+
+  /**
+   * The app changes a variable, a list or an object. It is refused when code that JavaScript runs beside this code can see the change too early or too late,
+   * and when the code that changes it runs once for all rows and did not make it.
    * @param what what changes, as a reason names it
    */
   change(madeAt: Moment, what: string, line: Line): void {
+    for (const frame of this.#rowFrames.toReversed()) frame.change(madeAt, what, line);
     for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.change(madeAt, what, line);
     if (this.#frames.some((frame) => frame.isReadLater(madeAt))) refuse(`while a promise is not awaited yet, the code changes ${what}, which is older than the promise${line.describe()}`);
   }

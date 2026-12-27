@@ -9,6 +9,8 @@ import { Thrown } from './completion.ts';
 import { isIterator, LONGEST_LIST } from './looks.ts';
 import { nativeTable } from './native-table.ts';
 import type { NativeFunction } from './native-table.ts';
+import { Rows } from './rows.ts';
+import { isTable } from './tables.ts';
 import type { Line } from './tree.ts';
 import { isPrimitive, kindOf, use } from './values.ts';
 
@@ -62,6 +64,8 @@ function isPlainObject(value: object): value is PlainObject {
 
 /** The kind of a receiver, as a reason names it. */
 function describe(value: unknown): string {
+  if (isTable(value)) return 'a table';
+  if (value instanceof Rows) return 'the rows of where()';
   const receiver = receiverOf(value);
   if (receiver.kind === 'record') return 'a row or a body';
   if (receiver.kind === 'list') return 'a list';
@@ -201,7 +205,7 @@ export function changeObject(object: object, line: Line): void {
 export function assertNotThenable(value: unknown, line: Line): void {
   if (typeof value !== 'object' || value === null || asSymbolic(value) || nativeTable.holder(value)) return;
   const outside = outsideOf(value);
-  if (outside === 'unknown value' || isPlainDate(value) || isIterator(value)) return;
+  if (outside === 'unknown value' || isPlainDate(value) || isIterator(value) || value instanceof Rows) return;
   if (outside !== 'plain') refuse(`the interpreter does not know whether ${describe(value)} is a promise${line.describe()}`);
   const then = ownReading(value, 'then');
   if (then && (then.kind !== 'value' || typeof then.value === 'function')) refuse(`an object with a function "then" stands where JavaScript calls that function${line.describe()}`);
@@ -354,6 +358,15 @@ export function makeObject(entries: Iterable<readonly [name: string, value: unkn
   for (const [name, value] of entries) object[name] = value;
   ages.made(object);
   return object;
+}
+
+/**
+ * The fields of an object that the app gives to the store, in an object of their own.
+ * A row or a body is refused: a real one can lack a field, and the store then refuses it or leaves that column alone.
+ */
+export function fieldsOf(value: unknown, line: Line): Readonly<Record<string, unknown>> {
+  if (receiverOf(value).kind !== 'object') refuse(`the interpreter does not give ${describe(value)} to the store as the values of a row${line.describe()}`);
+  return Object.fromEntries(entriesOf(value, line));
 }
 
 /** What `{ ...value }` copies: the properties of the object itself. JavaScript finds none in null, a number or a boolean. */

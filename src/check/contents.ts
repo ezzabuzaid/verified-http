@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import { checkSessionOf } from '../app/check-session.ts';
-import { RowSweep } from '../store/symbolic/row-sweep.ts';
+import { SweptRows } from '../store/symbolic/swept-rows.ts';
 import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
 
 /** What a value holds. `unreadable` means that the look cannot tell. */
@@ -8,7 +8,7 @@ export type Contents = 'plain' | 'unknown value' | 'function' | 'unreadable';
 
 /** Whether an object itself is an unknown value: a value, a row or a body of the checker, or the rows of `where()`. Of a row and a body not even the names are known. */
 function isUnknown(value: object): boolean {
-  return asSymbolic(value) !== undefined || value instanceof RowSweep || isSymbolicRecord(value);
+  return asSymbolic(value) !== undefined || value instanceof SweptRows || isSymbolicRecord(value);
 }
 
 /** A look at more parts than this costs too much. */
@@ -73,7 +73,7 @@ export function holdsRows(value: unknown): boolean {
   const waiting: unknown[] = [value];
   while (waiting.length > 0) {
     const part = waiting.pop();
-    if (part instanceof RowSweep) return true;
+    if (part instanceof SweptRows) return true;
     if (!isList(part) || seen.has(part)) continue;
     seen.add(part);
     for (const each of part) waiting.push(each);

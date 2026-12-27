@@ -7,6 +7,7 @@ import { SymbolicInteger } from '../../symbolic/symbolic-integer.ts';
 import { StoreRejection } from '../table.ts';
 import type { AnyRow } from '../table.ts';
 import { RowSweep } from './row-sweep.ts';
+import { SweptRows } from './swept-rows.ts';
 import type { OpenDatabase, SymbolicDatabase } from './symbolic-database.ts';
 
 type Values = Readonly<Record<string, unknown>>;
@@ -67,9 +68,9 @@ export class SymbolicTable {
     return true;
   }
 
-  where(filter: (row: AnyRow) => boolean): Iterable<AnyRow> {
+  where(filter: (row: AnyRow) => boolean): SweptRows {
     this.#outsideLoop('where()');
-    return impersonate<Iterable<AnyRow>>(new RowSweep(this.#smt, this.#database, this.#name, this.#schema, filter));
+    return new SweptRows(new RowSweep(this.#smt, this.#database, this.#name, this.#schema, filter));
   }
 
   some(filter: (row: AnyRow) => boolean): boolean {
