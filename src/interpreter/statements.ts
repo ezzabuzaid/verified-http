@@ -1,11 +1,13 @@
 import { appErrors } from '../check/app-errors.ts';
 import { executions, refuse } from '../check/execution.ts';
+import { AsyncFrame, calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import type { Completion } from './completion.ts';
-import { evaluate } from './expressions.ts';
+import { evaluate, evaluatePending } from './expressions.ts';
 import { makeFunction } from './functions.ts';
 import { binary } from './operators.ts';
 import { assigning, declaring, destinationOf } from './patterns.ts';
+import { Pending } from './pending.ts';
 import { elementsOf, namesOf } from './properties.ts';
 import { Scope } from './scope.ts';
 import { namesIn } from './tree.ts';
@@ -170,6 +172,8 @@ function executeTry({ body, handler, last }: Try, scope: Scope): Completion {
     const thrown = outcome;
     outcome = outcomeOf(() => executeCatch(handler, thrown, scope));
   }
+  // JavaScript runs the `finally` at once, while the work behind the promise can still go on.
+  if (last && !(outcome instanceof Thrown) && outcome.kind === 'return' && outcome.value instanceof Pending) refuse(`a "finally" runs before the promise that is returned has its result${last.line.describe()}`);
   // A `finally` that does not end normally replaces what was there, an error too.
   const end = last ? execute(last, scope) : NORMAL;
   if (end.kind !== 'normal') return end;
@@ -177,8 +181,26 @@ function executeTry({ body, handler, last }: Try, scope: Scope): Completion {
   return outcome;
 }
 
-/** @param labels the labels that stand directly in front of the statement */
+/** The value of a `return`. The promise of an async function takes the result of a promise that stands there. Any other function would hand the promise on. */
+function returned(expression: Expression, scope: Scope): unknown {
+  const { current } = calls;
+  if (!(current instanceof AsyncFrame)) return evaluate(expression, scope);
+  const value = evaluatePending(expression, scope);
+  if (value instanceof Pending) current.return(value);
+  return value;
+}
+
+/**
+ * Runs a statement, and refuses one that leaves a promise closed behind it. After a throw the next statement that ends, or the end of the call, refuses it.
+ * @param labels the labels that stand directly in front of the statement
+ */
 function execute(statement: Statement, scope: Scope, labels: readonly string[] = []): Completion {
+  const completion = executeOne(statement, scope, labels);
+  calls.current?.assertAllOpen(statement.line);
+  return completion;
+}
+
+function executeOne(statement: Statement, scope: Scope, labels: readonly string[]): Completion {
   switch (statement.kind) {
     case 'declaration':
       for (const { pattern, initial } of statement.variables) destinationOf(pattern, scope, declaring(scope)).write(evaluate(initial, scope));
@@ -187,11 +209,11 @@ function execute(statement: Statement, scope: Scope, labels: readonly string[] =
     case 'empty':
       return NORMAL;
     case 'return':
-      return { kind: 'return', value: evaluate(statement.value, scope) };
+      return { kind: 'return', value: returned(statement.value, scope) };
     case 'block':
       return executeAll(statement.statements, new Scope(scope));
     case 'expression statement':
-      evaluate(statement.expression, scope);
+      evaluatePending(statement.expression, scope);
       return NORMAL;
     case 'if': {
       const branch = truth(evaluate(statement.condition, scope), statement.line) ? statement.whenTrue : statement.whenFalse;

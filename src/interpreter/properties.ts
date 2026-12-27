@@ -1,8 +1,10 @@
 import { types } from 'node:util';
-import { errorClasses, isList, outsideOf } from '../check/contents.ts';
+import { errorClasses, isList, isPlainDate, outsideOf } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
 import { ownObjects } from '../check/own-objects.ts';
 import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
+import { ages } from './ages.ts';
+import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { isIterator, LONGEST_LIST } from './looks.ts';
 import { nativeTable } from './native-table.ts';
@@ -183,9 +185,26 @@ function refuseNames(line: Line): never {
   return refuse(`the interpreter does not ask which names a row or a body has${line.describe()}`);
 }
 
-/** Only the run that made an object may change it. A real request finds in an older one what the requests before it left. */
-export function assertOwn(object: object, line: Line): void {
+/**
+ * The app changes an object. Only the run that made it may do that: a real request finds in an older one what the requests before it left.
+ * And no code that JavaScript runs beside this code may see the change too early or too late.
+ */
+export function changeObject(object: object, line: Line): void {
   if (!ownObjects.has(object)) refuse(`the interpreter does not change an object that the handler did not make${line.describe()}`);
+  calls.change(ages.of(object), 'a list or an object', line);
+}
+
+/**
+ * Refuses an object whose `then` JavaScript would call, because it stands in an `await` or is the result of an async function.
+ * An object that the interpreter cannot look into can have one too.
+ */
+export function assertNotThenable(value: unknown, line: Line): void {
+  if (typeof value !== 'object' || value === null || asSymbolic(value) || nativeTable.holder(value)) return;
+  const outside = outsideOf(value);
+  if (outside === 'unknown value' || isPlainDate(value) || isIterator(value)) return;
+  if (outside !== 'plain') refuse(`the interpreter does not know whether ${describe(value)} is a promise${line.describe()}`);
+  const then = ownReading(value, 'then');
+  if (then && (then.kind !== 'value' || typeof then.value === 'function')) refuse(`an object with a function "then" stands where JavaScript calls that function${line.describe()}`);
 }
 
 /** `object[key] = value`. */
@@ -197,7 +216,7 @@ export function writeProperty(object: unknown, key: unknown, value: unknown, lin
     case 'missing':
       throw new Thrown(new TypeError(`Cannot set properties of ${String(receiver.value)} (setting '${name}')`));
     case 'object': {
-      assertOwn(receiver.object, line);
+      changeObject(receiver.object, line);
       const property = Reflect.getOwnPropertyDescriptor(receiver.object, name);
       const isWritable = property ? property.writable === true : Object.isExtensible(receiver.object);
       if (!isWritable) refuse(`the interpreter does not write the property "${name}" of an object that is closed for it${line.describe()}`);
@@ -205,7 +224,7 @@ export function writeProperty(object: unknown, key: unknown, value: unknown, lin
       return;
     }
     case 'list':
-      assertOwn(receiver.list, line);
+      changeObject(receiver.list, line);
       return writeToList(receiver.list, name, value, line);
     case 'record':
     case 'primitive':
@@ -237,7 +256,7 @@ export function deleteProperty(object: unknown, key: unknown, line: Line): boole
   const receiver = receiverOf(object);
   if (receiver.kind === 'missing') throw new Thrown(new TypeError('Cannot convert undefined or null to object'));
   if (receiver.kind !== 'object') return refuse(`the interpreter does not delete the property "${name}" of ${describe(object)}${line.describe()}`);
-  assertOwn(receiver.object, line);
+  changeObject(receiver.object, line);
   // A property that cannot be deleted gives an error in JavaScript. No object of this version has one.
   return Reflect.deleteProperty(receiver.object, name) || refuse(`the interpreter does not delete the property "${name}" of an object that is closed for it${line.describe()}`);
 }
@@ -299,7 +318,11 @@ export function elementsOf(value: unknown, line: Line): Iterator<unknown, undefi
   if (receiver.kind === 'list') return elementsOfList(receiver.list);
   if (receiver.kind === 'primitive' && typeof receiver.value === 'string') return stepsOf(receiver.value);
   if (receiver.kind === 'collection') return stepsOf(receiver.collection);
-  if (isIterator(value)) return stepsOf(value);
+  if (isIterator(value)) {
+    // Each step moves the iterator on, and whoever takes the next one sees that.
+    changeObject(value, line);
+    return stepsOf(value);
+  }
   return refuse(`the interpreter does not go through the elements of ${describe(value)}${line.describe()}`);
 }
 
@@ -321,7 +344,7 @@ export function makeList(elements: Iterable<unknown>, line: Line): unknown[] {
     if (list.length === LONGEST_LIST) refuse(`the interpreter does not make a list of more than 10,000 elements${line.describe()}`);
     list.push(element);
   }
-  ownObjects.add(list);
+  ages.made(list);
   return list;
 }
 
@@ -329,7 +352,7 @@ export function makeList(elements: Iterable<unknown>, line: Line): unknown[] {
 export function makeObject(entries: Iterable<readonly [name: string, value: unknown]>): PlainObject {
   const object: PlainObject = {};
   for (const [name, value] of entries) object[name] = value;
-  ownObjects.add(object);
+  ages.made(object);
   return object;
 }
 

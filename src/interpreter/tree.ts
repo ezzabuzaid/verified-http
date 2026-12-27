@@ -188,10 +188,16 @@ export interface In extends Located {
   readonly object: Expression;
 }
 
+/** `await operand`. It stands only in the body of an async function. */
+export interface Await extends Located {
+  readonly kind: 'await';
+  readonly operand: Expression;
+}
+
 export type Expression =
   | Literal | Name | Binary | Logical | Unary | Conditional
   | List | ObjectLiteral | Member | Call | New | Present | Chain | Template | FunctionExpression
-  | Assignment | CompoundAssignment | LogicalAssignment | Update | Sequence | Delete | In;
+  | Assignment | CompoundAssignment | LogicalAssignment | Update | Sequence | Delete | In | Await;
 
 /** One target alone: a name, or in an assignment also a property. */
 export interface Single<Target> extends Located {
@@ -368,6 +374,7 @@ export type Statement =
   | While | For | ForEach | Jump | Labelled | Switch | Throw | Try | Empty;
 
 export interface FunctionTree extends Located {
+  readonly isAsync: boolean;
   readonly parameters: readonly PatternPart<Name>[];
   /** What takes the values after the last parameter: `...rest`. */
   readonly rest: Pattern<Name> | undefined;

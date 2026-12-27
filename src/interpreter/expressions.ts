@@ -1,15 +1,20 @@
+import { isList, outsideOf } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
+import { asSymbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
+import { calls } from './calls.ts';
+import { Thrown } from './completion.ts';
 import { isAppFunction, makeFunctionOf } from './functions.ts';
 import { callValue, construct, globalOf, methodOf } from './natives.ts';
 import type { Method } from './natives.ts';
 import { binary, binaryModel, isMissing, joined, unary, unaryModel } from './operators.ts';
 import { assigning, destinationOf } from './patterns.ts';
 import type { Destination } from './patterns.ts';
-import { deleteProperty, elementsOf, entriesOf, foreseeProperty, hasProperty, makeList, makeObject, propertyName, readProperty, writeProperty } from './properties.ts';
+import { holdsPending, Pending } from './pending.ts';
+import { assertNotThenable, deleteProperty, elementsOf, entriesOf, foreseeProperty, hasProperty, makeList, makeObject, propertyName, readProperty, writeProperty } from './properties.ts';
 import type { Scope } from './scope.ts';
-import type { Call, Chain, Expression, Line, Logical, LogicalAssignment, LogicalOperator, Member, Name, New, Property, Spread, Template, Update } from './tree.ts';
-import { truth } from './values.ts';
+import type { Await, Call, Chain, Expression, Line, Logical, LogicalAssignment, LogicalOperator, Member, Name, New, Property, Spread, Template, Update } from './tree.ts';
+import { kindOf, truth } from './values.ts';
 
 /**
  * A variable or a property that is read or written: the reference of the ECMAScript specification.
@@ -21,7 +26,10 @@ interface Place extends Destination {
 
 /** The place that a name or a property stands for. The object and the name in it run now. */
 export function placeOf(target: Name | Member, scope: Scope): Place {
-  if (target.kind === 'name') return scope.find(target.name) ?? unknownName(target);
+  if (target.kind === 'name') {
+    const cell = scope.find(target.name) ?? unknownName(target);
+    return { read: () => cell.read(), write: (value) => cell.write(value, target.line) };
+  }
   const object = evaluate(target.object, scope);
   const name = evaluate(target.name, scope);
   return {
@@ -38,6 +46,7 @@ function readName(name: Name, scope: Scope): unknown {
   const cell = scope.find(name.name);
   if (cell) return cell.read();
   if (name.name === 'undefined') return undefined;
+  if (isPromiseClass(name, scope)) return refuse(`the interpreter does not follow "Promise" as a value${name.line.describe()}`);
   const global = globalOf(name.name);
   return global ? global.value : unknownName(name);
 }
@@ -96,6 +105,7 @@ function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
     case 'sequence':
     case 'delete':
     case 'in':
+    case 'await':
       return undefined;
   }
 }
@@ -125,7 +135,7 @@ function evaluateLogical(expression: Logical, scope: Scope): unknown {
   const both = value instanceof SymbolicBoolean ? foreseeJoined(expression, value, scope) : undefined;
   if (both) return both.value;
   const left = askLeftSide(expression.operator, value, expression);
-  return left.goesOn ? evaluate(expression.right, scope) : left.value;
+  return left.goesOn ? evaluatePending(expression.right, scope) : left.value;
 }
 
 function evaluateLogicalAssignment(expression: LogicalAssignment, scope: Scope): unknown {
@@ -146,11 +156,14 @@ function evaluateUpdate({ operator, gives, target, line }: Update, scope: Scope)
   return gives === 'new' ? value : old;
 }
 
-/** The elements of a list or the arguments of a call, from left to right. */
-function* valuesOf(parts: readonly (Expression | Spread)[], scope: Scope): Generator<unknown> {
+/**
+ * The elements of a list or the arguments of a call, from left to right.
+ * @param valueOf whether an element may be a promise: `evaluatePending`, or `evaluate` when it may not
+ */
+function* valuesOf(parts: readonly (Expression | Spread)[], scope: Scope, valueOf = evaluate): Generator<unknown> {
   for (const part of parts) {
-    if (part.kind === 'spread') yield* elementsOf(evaluate(part.value, scope), part.line);
-    else yield evaluate(part, scope);
+    if (part.kind === 'spread') yield* elementsOf(valueOf(part.value, scope), part.line);
+    else yield valueOf(part, scope);
   }
 }
 
@@ -180,7 +193,7 @@ function calleeOf(callee: Expression, scope: Scope): Callee {
     return found;
   }
   if (callee.kind !== 'member') return { kind: 'value', called: evaluate(callee, scope), receiver: undefined };
-  const receiver = evaluate(callee.object, scope);
+  const receiver = evaluateObject(callee, scope);
   const name = evaluate(callee.name, scope);
   const method = methodOf(receiver, name);
   return method ? { kind: 'method', method } : { kind: 'value', called: readProperty(receiver, name, callee.line), receiver };
@@ -196,6 +209,7 @@ function evaluateCall({ callee, values, line }: Call, scope: Scope): unknown {
 }
 
 function evaluateNew({ callee, values, line }: New, scope: Scope): unknown {
+  if (isPromiseClass(callee, scope)) return refuse(`the interpreter does not follow "new Promise"${line.describe()}`);
   const called = evaluate(callee, scope);
   const made = construct(called, makeList(valuesOf(values, scope), line), line);
   return made ? made.value : refuse(`the interpreter does not make a new "${describeCallee(callee)}"${line.describe()}`);
@@ -210,7 +224,7 @@ function endWhenMissing(value: unknown, line: Line): void {
 
 function evaluateChain({ links }: Chain, scope: Scope): unknown {
   try {
-    return evaluate(links, scope);
+    return evaluatePending(links, scope);
   } catch (error) {
     if (error instanceof ChainEnded) return undefined;
     throw error;
@@ -227,9 +241,86 @@ function evaluateTemplate({ start, parts, line }: Template, scope: Scope): unkno
   return text;
 }
 
-/** The value of an expression. Its parts run from left to right, as in JavaScript. */
+/** Whether an expression is the name `Promise` for the class of JavaScript, and for no variable of the app. */
+function isPromiseClass(expression: Expression, scope: Scope): boolean {
+  return expression.kind === 'name' && expression.name === 'Promise' && !scope.find(expression.name);
+}
+
+/** The name behind `Promise.`, when the class of JavaScript stands there. */
+function promiseFunctionIn(expression: Expression, scope: Scope): string | undefined {
+  if (expression.kind !== 'member' || !isPromiseClass(expression.object, scope)) return undefined;
+  return expression.name.kind === 'literal' ? String(expression.name.value) : '[…]';
+}
+
+/** The object of `object.name`. The functions of `Promise` start work beside the code, so each of them is refused by its name. */
+function evaluateObject(member: Member, scope: Scope): unknown {
+  const name = promiseFunctionIn(member, scope);
+  if (name === undefined) return evaluate(member.object, scope);
+  const reason = name === 'all' ? 'follows "Promise.all" only as "await Promise.all(list)"' : `does not follow "Promise.${name}"`;
+  return refuse(`the interpreter ${reason}${member.line.describe()}`);
+}
+
+/** The list of `Promise.all(list)`, or nothing for any other expression. */
+function listOfAll(expression: Expression, scope: Scope): Expression | undefined {
+  if (expression.kind !== 'call' || promiseFunctionIn(expression.callee, scope) !== 'all') return undefined;
+  const [list, ...others] = expression.values;
+  return list && list.kind !== 'spread' && others.length === 0 ? list : undefined;
+}
+
+/** Refuses a value whose promise JavaScript would wait for, and one that nobody knows. */
+function assertAwaitable(value: unknown, line: Line): void {
+  if (asSymbolic(value) || outsideOf(value) === 'unknown value') refuse(`the interpreter does not await ${kindOf(value)}${line.describe()}`);
+  assertNotThenable(value, line);
+}
+
+function evaluateAwait({ operand, line }: Await, scope: Scope): unknown {
+  const list = listOfAll(operand, scope);
+  if (list) return awaitAll(list, scope, line);
+  const value = evaluatePending(operand, scope);
+  if (value instanceof Pending) {
+    calls.async.await([value], line);
+    return value.open();
+  }
+  assertAwaitable(value, line);
+  calls.async.await([], line);
+  return value;
+}
+
+/**
+ * `await Promise.all(list)`. The interpreter ran the elements one after the other, and JavaScript runs them beside each other.
+ * That is the same only when no element can see what another one does.
+ */
+function awaitAll(list: Expression, scope: Scope, line: Line): unknown {
+  const elements = list.kind === 'list' ? makeList(valuesOf(list.elements, scope, evaluatePending), line) : evaluatePending(list, scope);
+  if (!isList(elements)) return refuse(`"Promise.all" gets ${kindOf(elements)}, and the interpreter follows only a list${line.describe()}`);
+  const pendings = elements.filter((each) => each instanceof Pending);
+  for (const each of elements) if (!(each instanceof Pending)) assertAwaitable(each, line);
+  // A spread can run code and give no element.
+  const isAlone = elements.length <= 1 && (list.kind !== 'list' || list.elements.length <= 1);
+  if (!isAlone && pendings.some((each) => each.changedOlder)) refuse(`one element of "Promise.all" changes something that is older than itself, and another element can see that${line.describe()}`);
+  if (pendings.filter((each) => each.result instanceof Thrown).length > 1) refuse(`more than one element of "Promise.all" throws, and the faster one gives the error${line.describe()}`);
+  calls.async.await(pendings, line);
+  return makeList(elements.map((each): unknown => (each instanceof Pending ? each.open() : each)), line);
+}
+
+/**
+ * The value of an expression. Its parts run from left to right, as in JavaScript.
+ * It is never a promise, and no list with one in it: whoever may get one asks `evaluatePending`.
+ */
 export function evaluate(expression: Expression, scope: Scope): unknown {
+  const value = evaluatePending(expression, scope);
+  // Only a call of this function can have left a promise in the value, and then the promise is still closed.
+  if (calls.current?.hasClosed && holdsPending(value)) {
+    refuse(`the interpreter follows a promise only in "await", in the "return" of an async function and in "await Promise.all(list)"${expression.line.describe()}`);
+  }
+  return value;
+}
+
+/** The value of an expression that stands where a promise may stand: a call can give one, and some expressions hand on what a part of them gives. */
+export function evaluatePending(expression: Expression, scope: Scope): unknown {
   switch (expression.kind) {
+    case 'await':
+      return evaluateAwait(expression, scope);
     case 'literal':
       return expression.value;
     case 'name':
@@ -242,14 +333,14 @@ export function evaluate(expression: Expression, scope: Scope): unknown {
       return unary(expression.operator, evaluate(expression.operand, scope), expression.line);
     case 'conditional': {
       const branch = truth(evaluate(expression.condition, scope), expression.line) ? expression.whenTrue : expression.whenFalse;
-      return evaluate(branch, scope);
+      return evaluatePending(branch, scope);
     }
     case 'list':
       return makeList(valuesOf(expression.elements, scope), expression.line);
     case 'object':
       return makeObject(entriesIn(expression.parts, scope));
     case 'member':
-      return readProperty(evaluate(expression.object, scope), evaluate(expression.name, scope), expression.line);
+      return readProperty(evaluateObject(expression, scope), evaluate(expression.name, scope), expression.line);
     case 'call':
       return evaluateCall(expression, scope);
     case 'new':
@@ -284,7 +375,7 @@ export function evaluate(expression: Expression, scope: Scope): unknown {
       return evaluateUpdate(expression, scope);
     case 'sequence':
       evaluate(expression.first, scope);
-      return evaluate(expression.second, scope);
+      return evaluatePending(expression.second, scope);
     case 'delete':
       return deleteProperty(evaluate(expression.target.object, scope), evaluate(expression.target.name, scope), expression.line);
     case 'in': {

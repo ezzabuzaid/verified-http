@@ -1,9 +1,13 @@
+import { ages } from './ages.ts';
+import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
+import type { Line } from './tree.ts';
 
 /** One variable. Everything that sees the variable shares its cell. */
 export class Cell {
   readonly #name: string;
   readonly #isConst: boolean;
+  readonly #madeAt = ages.next();
   /** Nothing until the declaration ran. A variable that holds `undefined` has a content. */
   #content: { readonly value: unknown } | undefined;
 
@@ -27,9 +31,10 @@ export class Cell {
   }
 
   /** An assignment. It fails before the declaration ran, and always for a constant, as in JavaScript. */
-  write(value: unknown): void {
+  write(value: unknown, line: Line): void {
     this.#ready();
     if (this.#isConst) throw new Thrown(new TypeError('Assignment to constant variable.'));
+    calls.change(this.#madeAt, `the variable "${this.#name}"`, line);
     this.#content = { value };
   }
 

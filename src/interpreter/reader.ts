@@ -116,6 +116,8 @@ export class ParsedFile implements Syntax<ts.Node> {
  */
 class Reader {
   readonly #file: ParsedFile;
+  /** Whether the code that is read now stands in the body of an async function. */
+  #mayAwait = false;
 
   constructor(file: ParsedFile) {
     this.#file = file;
@@ -132,7 +134,7 @@ class Reader {
       // The function gets no variable for its own name yet, so a read of the name is refused, as the read of every unknown name.
       parts.take('name');
       parts.take('type');
-      return this.#function(parts.take('parameters'), parts.take('body'), statement);
+      return this.#function(true, parts.take('parameters'), parts.take('body'), statement);
     });
     return other ? this.#unknown(other) : handler;
   }
@@ -150,8 +152,11 @@ class Reader {
   }
 
   /** @param body a block, or the expression that an arrow gives */
-  #function(parameterNodes: readonly ts.ParameterDeclaration[], body: ts.ConciseBody | undefined, node: ts.Node): FunctionTree {
+  #function(isAsync: boolean, parameterNodes: readonly ts.ParameterDeclaration[], body: ts.ConciseBody | undefined, node: ts.Node): FunctionTree {
     const line = this.#file.lineOf(node);
+    const outer = this.#mayAwait;
+    // No parameter may have an `await`, also those of an async function.
+    this.#mayAwait = false;
     const parameters: PatternPart<Name>[] = [];
     let rest: Pattern<Name> | undefined;
     for (const parameter of parameterNodes) {
@@ -173,15 +178,23 @@ class Reader {
     if (!body) return refuse(`a function must have a body${line.describe()}`);
     const names = [...parameters.map(({ pattern }) => pattern), ...(rest ? [rest] : [])].flatMap(namesIn);
     this.#assertDeclaredOnce(names);
-    if (ts.isBlock(body)) return { parameters, rest, body: this.#block(body, names), line };
-    const value = this.#expression(body);
-    return { parameters, rest, body: { kind: 'block', statements: [{ kind: 'return', value, line: value.line }], line: value.line }, line };
+    this.#mayAwait = isAsync;
+    const block = ts.isBlock(body) ? this.#block(body, names) : this.#result(body);
+    this.#mayAwait = outer;
+    return { isAsync, parameters, rest, body: block, line };
   }
 
-  /** `async` changes what a function gives, and the interpreter does not follow it yet. */
-  #noModifiers(modifiers: readonly ts.ModifierLike[] | undefined, node: ts.Node): void {
-    const [first] = modifiers ?? [];
-    if (first) refuse(`the interpreter does not read the word "${first.getText()}" of ${this.#file.kindOf(node)}${this.#describeLine(node)}`);
+  /** The expression that an arrow gives, as a body with one `return`. */
+  #result(expression: ts.Expression): Block {
+    const value = this.#expression(expression);
+    return { kind: 'block', statements: [{ kind: 'return', value, line: value.line }], line: value.line };
+  }
+
+  /** Whether the word `async` stands in front of a function. Every other word there is refused. */
+  #isAsync(modifiers: readonly ts.ModifierLike[] | undefined, node: ts.Node): boolean {
+    const other = modifiers?.find(({ kind }) => kind !== K.AsyncKeyword);
+    if (other) refuse(`the interpreter does not read the word "${other.getText()}" of ${this.#file.kindOf(node)}${this.#describeLine(node)}`);
+    return modifiers?.some(({ kind }) => kind === K.AsyncKeyword) ?? false;
   }
 
   #hasDots(dots: ts.DotDotDotToken | undefined): boolean {
@@ -409,11 +422,11 @@ class Reader {
     if (ts.isEmptyStatement(statement)) return this.#parts(statement, () => ({ kind: 'empty', line }));
     if (ts.isFunctionDeclaration(statement)) {
       return this.#parts(statement, (parts) => {
-        this.#noModifiers(parts.take('modifiers'), statement);
+        const isAsync = this.#isAsync(parts.take('modifiers'), statement);
         parts.take('typeParameters');
         parts.take('type');
         const name = parts.take('name') ?? this.#unknown(statement);
-        return { kind: 'function declaration', name: this.#text(name), function: this.#function(parts.take('parameters'), parts.take('body'), statement), line };
+        return { kind: 'function declaration', name: this.#text(name), function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), statement), line };
       });
     }
     return this.#unknown(statement);
@@ -618,21 +631,26 @@ class Reader {
     }
     if (ts.isArrowFunction(expression)) {
       return this.#parts(expression, (parts) => {
-        this.#noModifiers(parts.take('modifiers'), expression);
+        const isAsync = this.#isAsync(parts.take('modifiers'), expression);
         this.#token(parts.take('equalsGreaterThanToken'));
         parts.take('typeParameters');
         parts.take('type');
-        return { kind: 'function', name: undefined, function: this.#function(parts.take('parameters'), parts.take('body'), expression), line };
+        return { kind: 'function', name: undefined, function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), expression), line };
       });
     }
     if (ts.isFunctionExpression(expression)) {
       return this.#parts(expression, (parts) => {
-        this.#noModifiers(parts.take('modifiers'), expression);
+        const isAsync = this.#isAsync(parts.take('modifiers'), expression);
         parts.take('typeParameters');
         parts.take('type');
         const name = parts.take('name');
-        return { kind: 'function', name: name && this.#text(name), function: this.#function(parts.take('parameters'), parts.take('body'), expression), line };
+        return { kind: 'function', name: name && this.#text(name), function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), expression), line };
       });
+    }
+    if (ts.isAwaitExpression(expression)) {
+      // JavaScript does not load such a file, and the parser of TypeScript does not say so.
+      if (!this.#mayAwait) return refuse(`an "await" stands outside the body of an async function${line.describe()}`);
+      return this.#parts(expression, (parts) => ({ kind: 'await', operand: this.#expression(parts.take('expression')), line }));
     }
     if (ts.isDeleteExpression(expression)) {
       return this.#parts(expression, (parts) => {

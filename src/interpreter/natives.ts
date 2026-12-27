@@ -1,7 +1,6 @@
 import { appErrors } from '../check/app-errors.ts';
 import { holdsRows, isList, isPlainDate } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
-import { ownObjects } from '../check/own-objects.ts';
 import { Refusal } from '../check/refusal.ts';
 import { asSymbolic } from '../symbolic/symbolic.ts';
 import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
@@ -9,16 +8,19 @@ import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import { SymbolicFloat } from '../symbolic/symbolic-float.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
 import { SymbolicString } from '../symbolic/symbolic-string.ts';
+import { ages } from './ages.ts';
+import { isFullStack } from './calls.ts';
 import { Thrown } from './completion.ts';
-import { isAppFunction, isFullStack } from './functions.ts';
+import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
-import { list, LONGEST_LIST, MOST_PARTS, plainCall } from './looks.ts';
+import { isIterator, list, LONGEST_LIST, MOST_PARTS, plainCall } from './looks.ts';
 import type { Obstacle } from './looks.ts';
 import { nativeTable } from './native-table.ts';
 import type { CallbackFunction, ModelledFunction, NativeFunction, Reading, RunFunction } from './native-table.ts';
 import { binary, joined, sameValue, unary, unaryModel } from './operators.ts';
 import { outsideValues } from './outside-values.ts';
-import { assertOwn, elementsOf, inheritedMethod } from './properties.ts';
+import { holdsPending, Pending } from './pending.ts';
+import { changeObject, elementsOf, inheritedMethod } from './properties.ts';
 import type { Line } from './tree.ts';
 import { conditionOf, isPrimitive, kindOf, truth, use } from './values.ts';
 import type { Condition } from './values.ts';
@@ -161,12 +163,14 @@ class FromCallback {
 /** JavaScript runs the function. An error that it throws is an error of the app. */
 function run(native: RunFunction | CallbackFunction, receiver: unknown, values: readonly unknown[], line: Line, isNew = false): unknown {
   const target = native.changes === 'its first argument' ? values[0] : receiver;
-  if (native.changes) assertOwn(Object(target), line);
+  if (native.changes) changeObject(Object(target), line);
+  // `Array.from` goes through an iterator, and whoever takes the next step sees that.
+  for (const value of values) if (isIterator(value)) changeObject(value, line);
   const result = raising(() => (isNew ? Reflect.construct(native.called, values) : Reflect.apply(native.called, receiver, values)));
   assertFits(result, native, line);
   if (native.changes) assertFits(target, native, line);
   if (native.makes) {
-    ownObjects.add(result);
+    ages.made(result);
     // A `throw` of an error that the app made is the intent of the app.
     appErrors.made(result);
   }
@@ -222,7 +226,7 @@ function makeDate(values: readonly unknown[], line: Line): unknown {
   if (typeof value === 'string' && !TEXT_WITH_ZONE.test(value)) return refuse(`the interpreter does not make a date of a text without a time zone${line.describe()}`);
   if (!isPrimitive(value) && !isPlainDate(value)) return refuse(`the interpreter does not make a date of ${kindOf(value)}${line.describe()}`);
   const date: unknown = Reflect.construct(Date, [value]);
-  ownObjects.add(date);
+  ages.made(date);
   return date;
 }
 
@@ -266,10 +270,19 @@ function callWithCallback(native: CallbackFunction, receiver: unknown, values: r
   return run(native, receiver, values, line);
 }
 
+function refusePending(name: string, line: Line): never {
+  return refuse(`the interpreter does not give a promise to ${name}${line.describe()}`);
+}
+
 function wrapped(callback: AppFunction, { reads, name }: CallbackFunction, line: Line): AppFunction {
   return (...values) => {
     try {
-      return readResult(callback(...values), reads, name, line);
+      // `reduce` hands the promise of one turn to the next one.
+      if (values.some(holdsPending)) return refusePending(name, line);
+      const result = callback(...values);
+      // A function that does not read the result moves it. The call that got the promise still knows that it is closed.
+      if (result instanceof Pending && reads !== 'nothing') return refusePending(name, line);
+      return readResult(result, reads, name, line);
     } catch (error) {
       throw new FromCallback(error);
     }
