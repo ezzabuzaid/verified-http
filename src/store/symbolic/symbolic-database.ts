@@ -2,7 +2,6 @@ import type { Execution, OpenRun } from '../../check/execution.ts';
 import type { DatabaseSchema, TableSchema } from '../../schema/database-schema.ts';
 import type { BoolTerm, IntTerm, Smt } from '../../smt/smt.ts';
 import { columnForm, constantForm } from '../../symbolic/linear-form.ts';
-import type { AnyRow, Table } from '../table.ts';
 import type { RowSweep } from './row-sweep.ts';
 import type { RowFact } from './sum-lemmas.ts';
 import { SymbolicTable } from './symbolic-table.ts';
@@ -77,8 +76,8 @@ export class SymbolicDatabase {
     this.#current = new OpenDatabase(execution.open('the store'), this.#before);
   }
 
-  /** The tables as a handler receives them. */
-  tables(): Readonly<Record<string, Table<AnyRow>>> {
+  /** The tables for the code of a handler. They answer at once: a front end that needs promises adds them. */
+  tables(): Readonly<Record<string, SymbolicTable>> {
     return Object.fromEntries(this.#schema.names().map((name) => [name, new SymbolicTable(name, this.#schema.table(name), this.#smt, this)]));
   }
 

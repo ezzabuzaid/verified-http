@@ -1,8 +1,8 @@
 import { Context } from 'hono';
-import { SymbolicTable } from '../store/symbolic/symbolic-table.ts';
 import { tableViews } from '../store/symbolic/symbolic-view.ts';
 import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import type { Callee } from './callee.ts';
+import { PromisedTable } from './promised-table.ts';
 import type { RequestGuard } from './request-guard.ts';
 
 function methodsOf(prototype: object): unknown[] {
@@ -17,7 +17,7 @@ const jsonOf = Reflect.getOwnPropertyDescriptor(Context.prototype, 'json')?.get;
  */
 export class Models {
   readonly #requests: RequestGuard;
-  readonly #functions: ReadonlySet<unknown> = new Set([...methodsOf(SymbolicTable.prototype), ...tableViews.flatMap((view) => methodsOf(view.prototype)), SymbolicDate.prototype.getTime]);
+  readonly #functions: ReadonlySet<unknown> = new Set([...methodsOf(PromisedTable.prototype), ...tableViews.flatMap((view) => methodsOf(view.prototype)), SymbolicDate.prototype.getTime]);
 
   constructor(requests: RequestGuard) {
     this.#requests = requests;

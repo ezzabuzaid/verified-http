@@ -5,7 +5,7 @@ import { assertUsable, describe, impersonate, symbolicRecord } from '../../symbo
 import { conditionTerm, SymbolicBoolean } from '../../symbolic/symbolic-boolean.ts';
 import { SymbolicInteger } from '../../symbolic/symbolic-integer.ts';
 import { StoreRejection } from '../table.ts';
-import type { AnyRow, Table } from '../table.ts';
+import type { AnyRow } from '../table.ts';
 import { RowSweep } from './row-sweep.ts';
 import type { OpenDatabase, SymbolicDatabase } from './symbolic-database.ts';
 
@@ -16,8 +16,9 @@ type Values = Readonly<Record<string, unknown>>;
  * It gives a handler symbolic rows and records each write as a new state of the table.
  * Where a real store would answer yes or no (does the row exist? is the value accepted?),
  * it asks the run, which takes one side now and the other side in a later run.
+ * It has the methods of `Table`, and each gives its answer at once: nothing here waits.
  */
-export class SymbolicTable implements Table<AnyRow> {
+export class SymbolicTable {
   readonly #name: string;
   readonly #schema: TableSchema;
   readonly #smt: Smt;
@@ -30,13 +31,13 @@ export class SymbolicTable implements Table<AnyRow> {
     this.#database = database;
   }
 
-  async get(id: number): Promise<AnyRow | undefined> {
+  get(id: number): AnyRow | undefined {
     const open = this.#unswept('get()');
     const term = this.#id(id);
     return this.#present(open, term) ? this.#row(open, term) : undefined;
   }
 
-  async insert(values: Values): Promise<AnyRow> {
+  insert(values: Values): AnyRow {
     this.#writes();
     const open = this.#outsideLoop('insert()');
     const state = open.state(this.#name);
@@ -47,20 +48,17 @@ export class SymbolicTable implements Table<AnyRow> {
     return this.#row(open, id);
   }
 
-  async update(id: number, changes: Values): Promise<boolean> {
+  update(id: number, changes: Values): boolean {
     this.#writes();
     const open = this.#open('update()');
-    if (open.activeSweep) {
-      open.activeSweep.write(this.#name, id, changes);
-      return true;
-    }
+    if (open.activeSweep) return open.activeSweep.update(this.#name, id, changes);
     const term = this.#id(id);
     if (!this.#present(open, term)) return false;
     open.replace(this.#name, open.state(this.#name).withChanges(term, this.#accepted(open, changes, Object.keys(changes))));
     return true;
   }
 
-  async delete(id: number): Promise<boolean> {
+  delete(id: number): boolean {
     this.#writes();
     const open = this.#outsideLoop('delete()');
     const term = this.#id(id);
@@ -69,12 +67,12 @@ export class SymbolicTable implements Table<AnyRow> {
     return true;
   }
 
-  async where(filter: (row: AnyRow) => boolean): Promise<Iterable<AnyRow>> {
+  where(filter: (row: AnyRow) => boolean): Iterable<AnyRow> {
     this.#outsideLoop('where()');
     return impersonate<Iterable<AnyRow>>(new RowSweep(this.#smt, this.#database, this.#name, this.#schema, filter));
   }
 
-  async some(filter: (row: AnyRow) => boolean): Promise<boolean> {
+  some(filter: (row: AnyRow) => boolean): boolean {
     const open = this.#unswept('some()');
     const { exists } = open.state(this.#name);
     const id = this.#smt.int(this.#smt.fresh(`some ${this.#name} row`));
@@ -82,7 +80,7 @@ export class SymbolicTable implements Table<AnyRow> {
     return impersonate<boolean>(new SymbolicBoolean(this.#smt, this.#smt.exists(id, this.#smt.and(exists.at(id), passes)), undefined));
   }
 
-  async sum(column: string, group?: Values): Promise<number> {
+  sum(column: string, group?: Values): number {
     const open = this.#unswept('sum()');
     const state = open.state(this.#name);
     if (!this.#schema.kind(column).summable) refuse(`the column "${column}" has no total: a total of decimal numbers depends on the order of the additions`);
@@ -91,7 +89,7 @@ export class SymbolicTable implements Table<AnyRow> {
     return this.#exact(open, total ?? refuse(`no total for "${column}"`), `the total of "${column}"`);
   }
 
-  async count(group?: Values): Promise<number> {
+  count(group?: Values): number {
     const open = this.#unswept('count()');
     const state = open.state(this.#name);
     const chosen = this.#group(open, group);

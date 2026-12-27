@@ -106,6 +106,25 @@ export class OpenRun implements Followed {
     return taken;
   }
 
+  /** A question about every row of a loop at once. The path of the handler takes a side, although the loop answers the questions about one row. */
+  decideForEveryRow(condition: BoolTerm): boolean {
+    const rowDecider = this.#rowDecider;
+    this.#rowDecider = undefined;
+    try {
+      return this.decide(condition);
+    } finally {
+      this.#rowDecider = rowDecider;
+    }
+  }
+
+  /**
+   * A loop over rows wrote some rows and not the others, so from here on the state of the tables is not known.
+   * Only a request that the host undoes can be followed to its end, because nothing of that state stays.
+   */
+  losesTables(reason: string): void {
+    this.#execution.mustBeUndone(reason);
+  }
+
   /** A fact about the world of this run, such as "a new id is not in use". */
   assume(fact: BoolTerm): void {
     this.path.push(fact);
@@ -115,12 +134,15 @@ export class OpenRun implements Followed {
     this.obligations.push(new Obligation(description, holds, [...this.path, ...this.#rowsExist, ...(this.#rowDecider?.conditions() ?? [])]));
   }
 
-  /** Runs a filter on a row that is known to exist. A filter may not ask a yes-or-no question. */
+  /** Runs a filter on a row that is known to exist. A filter may not ask a yes-or-no question, and it may not fail: on an empty table JavaScript never runs it, so there the request goes on. */
   plainly<Result>(rowExists: BoolTerm, work: () => Result): Result {
     const outer = this.#stage;
     this.#stage = { name: 'filter', rowsExist: [...this.#rowsExist, rowExists] };
     try {
       return work();
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      return this.#execution.giveUp(`a filter must only compute, because the check runs it once for all rows, but it ends with an error (${describeError(error)})${executions.place()}`);
     } finally {
       this.#stage = outer;
     }
@@ -223,6 +245,8 @@ export class Execution implements Owner {
   #way: (use: string) => OpenRun = () => this.#run;
   /** The first reason why this run says nothing about the app. Nothing removes it. */
   #lost: LostEnding | undefined;
+  /** Why the state of the tables is not known any more. */
+  #unknownTables: string | undefined;
   /** What an answer means. An error that ends the handler changes it. */
   #meant: (status: number) => MeantEnding = (status) => new Answered(status);
   #isJudged = false;
@@ -274,6 +298,12 @@ export class Execution implements Owner {
     throw new Refusal(reason);
   }
 
+  /** From now on the run says something only when the host undoes the request. The handler may still answer, but it may not use the run again. */
+  mustBeUndone(reason: string): void {
+    this.#unknownTables = reason;
+    this.#way = () => this.giveUp(reason);
+  }
+
   /** Records that the run cannot be followed. It does not stop the code. */
   abandon(reason: string): void {
     this.#lost ??= new GaveUp(reason);
@@ -300,7 +330,16 @@ export class Execution implements Owner {
     if (error instanceof Refusal) this.abandon(error.message);
     else if (error instanceof StoreRejection) this.#meant = (status) => new StoreRejected(status);
     else if (appErrors.has(error)) this.#meant = (status) => new AppThrew(status);
-    else this.#lost ??= new Unexplained(error, 'ended the handler');
+    else this.#unexplained(new Unexplained(error, 'ended the handler'));
+  }
+
+  /**
+   * An error that nobody meant holds back a proof only when a request can take the path of this run.
+   * The path says nothing about one row of a loop: the row can also come up in a run that ends at another row, where the check does not come to it. So there the error counts always.
+   */
+  #unexplained(ending: Unexplained): void {
+    if (this.#run.inRowLoop || this.#unknownTables !== undefined) this.abandon(ending.reason);
+    else this.#lost ??= ending;
   }
 
   /**
@@ -309,7 +348,7 @@ export class Execution implements Owner {
    */
   caught(error: unknown): void {
     if (error instanceof Refusal) this.abandon(error.message);
-    else if (!(error instanceof StoreRejection) && !appErrors.has(error)) this.#lost ??= new Unexplained(error, 'reached a "catch" or a "finally" of the app');
+    else if (!(error instanceof StoreRejection) && !appErrors.has(error)) this.#unexplained(new Unexplained(error, 'reached a "catch" or a "finally" of the app'));
   }
 
   /** Work of this run failed, and nothing handled that. A run that has its ending keeps it: its answer was there before the failure, and the host keeps that answer. */
@@ -327,7 +366,9 @@ export class Execution implements Owner {
     }
     // Hono 5 gives its own context object when a handler behind a validator returns nothing. That object has no status.
     if (!(answer instanceof Response)) return (this.#lost ??= new GaveUp('the handler gave no response'));
-    return this.#lost ?? this.#meant(answer.status);
+    const meant = this.#meant(answer.status);
+    if (this.#unknownTables !== undefined && meant.committed) this.abandon(this.#unknownTables);
+    return this.#lost ?? meant;
   }
 
   get isJudged(): boolean {

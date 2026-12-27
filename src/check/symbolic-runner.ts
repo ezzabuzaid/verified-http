@@ -8,6 +8,7 @@ import { GaveUp } from './ending.ts';
 import type { Ending } from './ending.ts';
 import { Decisions, Execution, executions } from './execution.ts';
 import type { FrontEnd, Route } from './front-end.ts';
+import { PromisedTable } from './promised-table.ts';
 import { SymbolicRequest } from './symbolic-request.ts';
 import { SymbolicRun } from './symbolic-run.ts';
 import { runUntilItWaits } from './waiting.ts';
@@ -30,7 +31,8 @@ export class SymbolicRunner implements FrontEnd {
       const database = new SymbolicDatabase(this.#schema, this.#smt, execution);
       const request = new SymbolicRequest(this.#smt);
       const init = jsonRequest(route.method, {});
-      const env = { ...database.tables(), check: new CheckSession(execution, request) };
+      const tables = Object.fromEntries(Object.entries(database.tables()).map(([name, table]) => [name, new PromisedTable(table)]));
+      const env = { ...tables, check: new CheckSession(execution, request) };
       const answer = await runUntilItWaits(() => executions.run(execution, () => this.#answer(execution, route.path, init, env)));
       const judged = execution.judge(answer);
       // The last path stands for all the paths after it, so not even an error that no request can meet may end it in another way.
