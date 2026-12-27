@@ -8,5 +8,3 @@ process.once('newListener', (event) => {
 const end = await new AppCheck(join(import.meta.dirname, '../apps/full-log.ts'), 1).check().catch((error: unknown) => error);
 console.log(end instanceof Error ? `${end.constructor.name}: ${end.message}` : 'a result');
 console.log(`listeners left: ${process.listenerCount('unhandledRejection')}`);
-// The solver keeps threads that never end.
-process.exit(0);

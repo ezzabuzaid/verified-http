@@ -23,7 +23,7 @@ void test('a route whose question needs too many steps is UNKNOWN, and the repor
 
   assert.match(stdout, /^POST \/locks\/open +UNKNOWN .*\n +unknown: the step limit ended a question to the solver$/m);
   assert.match(stdout, /^POST \/locks\/prize +UNKNOWN .*\n +unknown: the checker cannot show that .* stays exact .*: the step limit ended a question to the solver$/m);
-  assert.match(stdout, /^model against memory: 60 real requests that the symbolic model allows, 0 that it does not allow, 0 that the solver did not decide, /m);
+  assert.match(stdout, /^model against SQLite: 60 real requests that the symbolic model allows, 0 that it does not allow, 0 that the solver did not decide, /m);
 });
 
 /** Two cubes that add up to a cube. No such whole numbers exist, and the solver searches without an end. */

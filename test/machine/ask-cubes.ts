@@ -7,5 +7,3 @@ const positive = [a, b, c].map((side) => side.gt(0));
 const answer = await smt.solve([a.mul(a).mul(a).add(b.mul(b).mul(b)).eq(c.mul(c).mul(c)), ...positive], Number(process.argv[2]));
 
 console.log(answer instanceof Undecided ? `${answer.describe()}: ${answer.used}` : answer.constructor.name);
-// The solver keeps threads that never end.
-process.exit(0);

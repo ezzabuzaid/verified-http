@@ -16,5 +16,3 @@ console.log('asking');
 const answer = await smt.solve([...housed, ...alone], 3_000_000);
 // The solver keeps one count for all its questions, and this was the only one.
 console.log(answer.constructor.name, new z3.Solver().statistics().get('rlimit count'));
-// The solver keeps threads that never end.
-process.exit(0);

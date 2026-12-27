@@ -23,7 +23,7 @@ export class Report {
     this.#lines.push(`prove: ${result.proveMilliseconds} ms.  replay: ${replay.states} database states and ${replay.requests} real requests, up to ${replay.depth} requests in a row, ${replay.milliseconds} ms.`);
     for (const { invariant, reason } of result.notJudged) this.#lines.push(`not judged by the replay: invariant ${result.invariants.indexOf(invariant) + 1}, ${invariant} (${reason})`);
     this.#lines.push(`soundness: invariants that the prover called PROVED and the replay broke: ${provedButBroken.length}${brokenNames}`);
-    this.#lines.push(`model against memory: ${model.allowed} real requests that the symbolic model allows, ${model.differences.length} that it does not allow, ${model.undecided} that the solver did not decide, ${model.milliseconds} ms.`);
+    this.#lines.push(`model against SQLite: ${model.allowed} real requests that the symbolic model allows, ${model.differences.length} that it does not allow, ${model.undecided} that the solver did not decide, ${model.milliseconds} ms.`);
     this.#examples(model.differences);
   }
 

@@ -7,5 +7,4 @@ const measured = new Map<string, Census>();
 for (const group of groups) measured.set(group.file, await group.census());
 const answer = await expectations.accept(measured);
 console.log(answer.describe());
-// The solver keeps threads that never end.
-process.exit(answer.exitCode);
+process.exitCode = answer.exitCode;
