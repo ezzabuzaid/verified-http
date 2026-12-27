@@ -113,8 +113,8 @@ export class AppCheck {
 
     const modelStarted = performance.now();
     const admitted = everyNth(exploration.transitions, 60);
-    const refused = await new AdmissionCheck(smt, runner, schema).refused(admitted);
-    const model = { requests: admitted.length, differences: refused, milliseconds: millisecondsSince(modelStarted) };
+    const { allowed, refused, undecided } = await new AdmissionCheck(smt, runner, schema).check(admitted);
+    const model = { allowed, differences: refused, undecided, milliseconds: millisecondsSince(modelStarted) };
 
     return {
       invariants: Object.keys(invariants),

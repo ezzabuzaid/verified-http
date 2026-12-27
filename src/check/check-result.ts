@@ -29,6 +29,16 @@ export interface CrossCheck {
   readonly milliseconds: number;
 }
 
+/** Real requests that were put to the symbolic model. Each is in one of the three groups. */
+export interface ModelCheck {
+  readonly allowed: number;
+  /** The requests that the model does not allow. */
+  readonly differences: readonly string[];
+  /** The requests for which the solver stopped without an answer. They say nothing about the model. */
+  readonly undecided: number;
+  readonly milliseconds: number;
+}
+
 /** What the checker found in one app. */
 export interface CheckResult {
   readonly invariants: readonly string[];
@@ -39,6 +49,6 @@ export interface CheckResult {
   readonly provedButBroken: readonly string[];
   /** The in-memory database against SQLite. */
   readonly sqlite: CrossCheck;
-  /** The symbolic model against real requests: a difference is a request that the model does not allow. */
-  readonly model: CrossCheck;
+  /** The symbolic model against real requests. */
+  readonly model: ModelCheck;
 }

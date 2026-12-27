@@ -13,7 +13,7 @@ export class Report {
     this.#lines.push(`soundness: invariants that the prover called PROVED and the replay broke: ${provedButBroken.length}${brokenNames}`);
     this.#lines.push(`memory against SQLite: ${sqlite.requests} real requests repeated on SQLite, ${sqlite.differences.length} with another answer or another content, ${sqlite.milliseconds} ms.`);
     this.#examples(sqlite.differences);
-    this.#lines.push(`model against memory: ${model.requests} real requests, ${model.differences.length} that the symbolic model does not allow, ${model.milliseconds} ms.`);
+    this.#lines.push(`model against memory: ${model.allowed} real requests that the symbolic model allows, ${model.differences.length} that it does not allow, ${model.undecided} that the solver did not decide, ${model.milliseconds} ms.`);
     this.#examples(model.differences);
   }
 
@@ -25,8 +25,9 @@ export class Report {
     const label = `${route.method} ${route.path}`.padEnd(34);
     const cells = route.findings.map((finding) => finding.label.padEnd(9));
     this.#lines.push(`${label} ${cells.join(' ')} ${String(route.paths).padStart(3)} paths`);
+    const reasons = new Set(route.findings.filter((finding) => finding.label === 'UNKNOWN').map((finding) => finding.reason));
+    for (const reason of reasons) this.#lines.push(`      unknown: ${reason}`);
     route.findings.forEach((finding, index) => {
-      if (finding.label === 'UNKNOWN' && index === 0) this.#lines.push(`      unknown: ${finding.reason}`);
       if (finding.label !== 'VIOLATED') return;
       this.#lines.push(`      invariant ${index + 1}: ${finding.counterexample}`);
       this.#lines.push(finding.reachedBy ? `        REAL BUG, reached by: ${finding.reachedBy.join('  ->  ')}` : '        NOT REACHED by real requests within the depth of the replay');

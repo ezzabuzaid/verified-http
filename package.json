@@ -9,12 +9,12 @@
   },
   "dependencies": {
     "hono": "5.0.6",
+    "typescript": "6.0.2",
     "z3-solver": "5.5.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "@zukhruf/parameterized-test": "0.8.823",
-    "typescript": "6.0.2"
+    "@zukhruf/parameterized-test": "0.8.823"
   }
 }

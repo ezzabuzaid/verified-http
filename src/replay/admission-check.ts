@@ -1,11 +1,20 @@
 import type { SymbolicRun, SymbolicRunner } from '../check/symbolic-runner.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
-import { Satisfiable } from '../smt/smt.ts';
+import { Satisfiable, Undecided } from '../smt/smt.ts';
 import type { BoolTerm, Smt } from '../smt/smt.ts';
 import { readImage } from '../store/image.ts';
 import type { TableImage } from '../store/image.ts';
 import type { TableState } from '../store/symbolic/table-state.ts';
 import type { Transition } from './state-explorer.ts';
+
+/** Real steps, sorted by what the model says about them. */
+export interface Admissions {
+  readonly allowed: number;
+  /** The steps that the model does not allow. */
+  readonly refused: readonly string[];
+  /** The steps for which the solver stopped without an answer. */
+  readonly undecided: number;
+}
 
 /**
  * Checks the symbolic model against steps that really happened.
@@ -23,18 +32,25 @@ export class AdmissionCheck {
     this.#schema = schema;
   }
 
-  /** The real steps that the model does not allow. */
-  async refused(transitions: readonly Transition[]): Promise<string[]> {
+  async check(transitions: readonly Transition[]): Promise<Admissions> {
     const refused: string[] = [];
+    let allowed = 0;
+    let undecided = 0;
     for (const transition of transitions) {
-      if (!(await this.#admits(transition))) refused.push(`${transition.action.label} on ${transition.before}`);
+      const admission = await this.#admission(transition);
+      if (admission === 'allowed') allowed += 1;
+      else if (admission === 'undecided') undecided += 1;
+      else refused.push(`${transition.action.label} on ${transition.before}`);
     }
-    return refused;
+    return { allowed, refused, undecided };
   }
 
-  async #admits(transition: Transition): Promise<boolean> {
+  /** One path that allows the step is enough. Without one, the step is refused only when the solver answered for every path. */
+  async #admission(transition: Transition): Promise<'allowed' | 'refused' | 'undecided'> {
+    let admission: 'refused' | 'undecided' = 'refused';
     for await (const run of this.#runner.paths(transition.action.route)) {
-      if (run.execution.reasonGivenUp) return true;
+      if (run.execution.reasonGivenUp) return 'allowed';
+      if (run.status !== transition.status) continue;
       const after = run.committed ? run.database.after() : run.database.before();
       const statements = [
         ...run.given(),
@@ -44,9 +60,11 @@ export class AdmissionCheck {
         ...this.#request(run, transition),
         this.#smt.equal(run.execution.clock, this.#smt.intValue(transition.clock)),
       ];
-      if (run.status === transition.status && (await this.#smt.solve(statements)) instanceof Satisfiable) return true;
+      const answer = await this.#smt.solve(statements);
+      if (answer instanceof Satisfiable) return 'allowed';
+      if (answer instanceof Undecided) admission = 'undecided';
     }
-    return false;
+    return admission;
   }
 
   #request(run: SymbolicRun, transition: Transition): BoolTerm[] {

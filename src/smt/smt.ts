@@ -1,5 +1,5 @@
 import { init } from 'z3-solver';
-import type { Arith, Bool, Context, Expr, FP, FPRM, FPSort, Model, Seq, Sort } from 'z3-solver';
+import type { Arith, Bool, Context, Expr, FP, FPRM, FPSort, Model, Seq, Sort, Z3LowLevel } from 'z3-solver';
 
 /** A formula that the solver reasons about. It stands for a value that is not known yet. */
 export type Term = Expr<'main'>;
@@ -59,16 +59,48 @@ export class Satisfiable {
 /** No values can make every statement true. This is the answer that proves an invariant. */
 export class Unsatisfiable {}
 
+/** What ended a question that has no answer: the clock, the step limit, or the solver itself, which gives up on some questions before any limit. */
+type Ending = 'clock' | 'steps' | 'solver';
+
+const ENDINGS: Readonly<Record<Ending, string>> = {
+  clock: 'the time limit ended a question to the solver, so the result can differ on another run or another machine',
+  steps: 'the step limit ended a question to the solver',
+  solver: 'the solver gave up on a question before any limit',
+};
+
 /** The solver stopped without an answer. */
-export class Undecided {}
+export class Undecided {
+  readonly endedBy: Ending;
+
+  constructor(endedBy: Ending) {
+    this.endedBy = endedBy;
+  }
+
+  describe(): string {
+    return ENDINGS[this.endedBy];
+  }
+}
 
 export type Answer = Satisfiable | Unsatisfiable | Undecided;
+
+/**
+ * The steps of the solver that one millisecond of a time limit is worth.
+ * On an idle machine we measured 1,240 to 3,300 steps in a millisecond for the questions of the examples, so they run out of steps first.
+ * That is not a promise: on a shared core we measured about 430 steps in a millisecond, and there the clock ended a question first.
+ * The decimal question of examples/ledger.ts needs 19 to 56 million steps, so 60 seconds must be worth more than that.
+ */
+const STEPS_PER_MILLISECOND = 1_000;
 
 /** The one place that talks to Z3. Everything else builds and asks through it. */
 export class Smt {
   readonly #z3: Context<'main'>;
   readonly #double: FPSort<'main'>;
   readonly #nearest: FPRM<'main'>;
+  /**
+   * Every model that the solver gave. The package frees a model when JavaScript collects it, and that changes the numbers of later terms.
+   * No test sees it when this list is missing: test/repeatable.test.ts compares printed output, which can stay the same when a model is freed at a random moment.
+   */
+  readonly #models: Model<'main'>[] = [];
   #names = 0;
 
   constructor(z3: Context<'main'>) {
@@ -221,18 +253,51 @@ export class Smt {
     throw new TypeError(`expected a text term, got ${String(term)}`);
   }
 
-  /** Asks whether any values make every statement true at once. */
+  /**
+   * Asks whether any values make every statement true at once.
+   * A question that is too hard ends after a number of steps, which is the same in every run.
+   * The time limit is for safety: a question that it ends can give another result on another run or another machine.
+   */
   async solve(statements: readonly BoolTerm[], timeoutMs = 20_000): Promise<Answer> {
     const solver = new this.#z3.Solver();
-    solver.set('timeout', timeoutMs);
-    solver.add(...statements);
-    const result = await solver.check();
-    if (result === 'sat') return new Satisfiable(solver.model());
-    return result === 'unsat' ? new Unsatisfiable() : new Undecided();
+    try {
+      solver.set('timeout', timeoutMs);
+      solver.set('rlimit', timeoutMs * STEPS_PER_MILLISECOND);
+      solver.add(...statements);
+      const result = await solver.check();
+      if (result === 'unsat') return new Unsatisfiable();
+      if (result === 'unknown') return new Undecided(this.#ending(solver.reasonUnknown()));
+      const model = solver.model();
+      this.#models.push(model);
+      return new Satisfiable(model);
+    } finally {
+      solver.release();
+    }
+  }
+
+  /**
+   * Reads the solver's own words. The clock always gives "timeout".
+   * The words for the step limit depend on the part of the solver that was at work: "canceled", "push canceled" or "max. resource limit exceeded".
+   */
+  #ending(reason: string): Ending {
+    if (reason === 'timeout') return 'clock';
+    if (reason.includes('canceled') || reason.includes('resource limit exceeded')) return 'steps';
+    return 'solver';
   }
 }
 
+/**
+ * Stops the garbage collector of JavaScript from freeing terms inside the solver.
+ * The solver gives the number of a freed term to a new term, and those numbers decide which values it finds first.
+ * So a collection at another moment gave another counterexample. Terms now live as long as the process.
+ * The package has no option for this, and holding every term is not enough.
+ */
+function keepTerms(z3: Z3LowLevel['Z3']): void {
+  z3.dec_ref = () => undefined;
+}
+
 export async function startSmt(): Promise<Smt> {
-  const { Context } = await init();
+  const { Context, Z3 } = await init();
+  keepTerms(Z3);
   return new Smt(Context('main'));
 }

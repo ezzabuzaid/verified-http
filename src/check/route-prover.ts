@@ -1,5 +1,5 @@
 import type { DatabaseSchema } from '../schema/database-schema.ts';
-import { Satisfiable, Unsatisfiable } from '../smt/smt.ts';
+import { Satisfiable, Undecided, Unsatisfiable } from '../smt/smt.ts';
 import type { Answer, BoolTerm, IntTerm, Smt } from '../smt/smt.ts';
 import { SumLemmas } from '../store/symbolic/sum-lemmas.ts';
 import { NamedRowsView, SymbolicView } from '../store/symbolic/symbolic-view.ts';
@@ -101,8 +101,11 @@ export class RouteProver {
     const holdsAfter = conditionTerm(this.#smt, this.#invariant(name)(after.tables()));
     const aboutAllRows = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...run.execution.path, this.#smt.not(holdsAfter)], candidate ? 5_000 : 20_000);
     if (aboutAllRows instanceof Unsatisfiable) return undefined;
-    const found = aboutAllRows instanceof Satisfiable ? aboutAllRows : candidate;
-    return found ? new Violated(this.#counterexample(run, found)) : new Unknown('the solver gave no answer in 20 seconds');
+    if (aboutAllRows instanceof Satisfiable) return new Violated(this.#counterexample(run, aboutAllRows));
+    if (candidate) return new Violated(this.#counterexample(run, candidate));
+    // When the clock ended either question, the verdict can differ on another run, so the clock is the one to name.
+    if (aboutNamedRows instanceof Undecided && aboutNamedRows.endedBy === 'clock') return new Unknown(aboutNamedRows.describe());
+    return new Unknown(aboutAllRows.describe());
   }
 
   /**
@@ -145,7 +148,8 @@ export class RouteProver {
   async #unmetObligation(run: SymbolicRun, premises: Premises): Promise<string | undefined> {
     for (const obligation of run.execution.obligations) {
       const answer = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...obligation.path, this.#smt.not(obligation.holds)]);
-      if (!(answer instanceof Unsatisfiable)) return `the checker cannot show that ${obligation.description}`;
+      if (answer instanceof Satisfiable) return `the checker cannot show that ${obligation.description}`;
+      if (answer instanceof Undecided) return `the checker cannot show that ${obligation.description}: ${answer.describe()}`;
     }
     return undefined;
   }
