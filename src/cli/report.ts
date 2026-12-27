@@ -16,15 +16,13 @@ export class Report {
   }
 
   #result(result: CheckResult): void {
-    const { replay, provedButBroken, sqlite, model } = result;
+    const { replay, provedButBroken, model } = result;
     const brokenNames = provedButBroken.length > 0 ? ` (${provedButBroken.join('; ')})` : '';
     this.#lines.push(...result.invariants.map((name, index) => `  invariant ${index + 1}: ${name}`));
     for (const route of result.routes) this.#route(route);
     this.#lines.push(`prove: ${result.proveMilliseconds} ms.  replay: ${replay.states} database states and ${replay.requests} real requests, up to ${replay.depth} requests in a row, ${replay.milliseconds} ms.`);
     for (const { invariant, reason } of result.notJudged) this.#lines.push(`not judged by the replay: invariant ${result.invariants.indexOf(invariant) + 1}, ${invariant} (${reason})`);
     this.#lines.push(`soundness: invariants that the prover called PROVED and the replay broke: ${provedButBroken.length}${brokenNames}`);
-    this.#lines.push(`memory against SQLite: ${sqlite.requests} real requests repeated on SQLite, ${sqlite.differences.length} with another answer or another content, ${sqlite.milliseconds} ms.`);
-    this.#examples(sqlite.differences);
     this.#lines.push(`model against memory: ${model.allowed} real requests that the symbolic model allows, ${model.differences.length} that it does not allow, ${model.undecided} that the solver did not decide, ${model.milliseconds} ms.`);
     this.#examples(model.differences);
   }

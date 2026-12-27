@@ -191,13 +191,15 @@ export class RouteProver {
   }
 
   #counterexample(run: SymbolicRun, ending: MeantEnding, answer: Satisfiable): Counterexample {
-    const inputs = Object.fromEntries([...run.request.terms].map(([field, term]) => [field.name, field.fromSolver(answer.read(term))]));
+    const inputs = Object.fromEntries([...run.request.terms].map(([field, term]) => [field.name, field.fromSolver(answer.readText(term) ?? answer.read(term))]));
     const values: unknown[] = Object.values(inputs);
     const rows = [...run.database.before()].flatMap(([table, state]) =>
       run.database.touched(table).map((id) => {
-        const read = this.#schema.table(table).names().map((column) => [column, answer.read(state.column(column).at(id))] as const);
-        values.push(...read.map(([, text]) => (Number.isNaN(Number(text)) ? text.replace(/^"|"$/g, '') : Number(text))));
-        return `${table} ${answer.read(id)} ${answer.read(state.exists.at(id)) === 'true' ? `has ${read.map(([column, text]) => `${column}=${text}`).join(' ')}` : 'does not exist'}`;
+        const cells = this.#schema.table(table).names().map((column) => [column, state.column(column).at(id)] as const);
+        values.push(...cells.map(([, cell]) => answer.readText(cell) ?? Number(answer.read(cell))));
+        const row = `${table} ${answer.read(id)}`;
+        if (answer.read(state.exists.at(id)) !== 'true') return `${row} does not exist`;
+        return `${row} has ${cells.map(([column, cell]) => `${column}=${answer.read(cell)}`).join(' ')}`;
       }),
     );
     return new Counterexample(inputs, ending.status, rows, values);

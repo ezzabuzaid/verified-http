@@ -22,6 +22,5 @@ void test('a route for all methods gets a verdict for each method, and a middlew
     ...methods.map((method) => [`${method} /below/right`, 'PROVED']),
     ['PURGE /below/tasks', 'PROVED'],
   ]);
-  assert.deepEqual(result.sqlite.differences, []);
   assert.deepEqual(result.model.differences, []);
 });

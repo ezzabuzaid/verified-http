@@ -22,6 +22,5 @@ void test('a GET route and a HEAD route get a verdict about their handler, in th
     ['HEAD /visits/first', 'PROVED'],
   ]);
   assert.deepEqual(result.provedButBroken, []);
-  assert.deepEqual(result.sqlite.differences, []);
   assert.deepEqual(result.model.differences, []);
 });

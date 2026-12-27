@@ -26,6 +26,5 @@ test('orders: finds the two bugs, proves the correct routes, and says UNKNOWN fo
     ['/refunds/total-by-loop', 'UNKNOWN', 'UNKNOWN'],
   ]);
   assert.deepEqual(result.provedButBroken, []);
-  assert.deepEqual(result.sqlite.differences, []);
   assert.deepEqual(result.model.differences, []);
 });

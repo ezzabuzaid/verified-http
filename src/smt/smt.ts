@@ -54,6 +54,12 @@ export class Satisfiable {
     if ('value' in value && typeof value.value === 'function') return String(value.value());
     return String(value);
   }
+
+  /** The text that the solver chose for a text term. A term of another sort has none. */
+  readText(term: Term): string | undefined {
+    const value = this.#model.eval(term, true);
+    return this.#model.ctx.isString(value) ? value.asString() : undefined;
+  }
 }
 
 /** No values can make every statement true. This is the answer that proves an invariant. */

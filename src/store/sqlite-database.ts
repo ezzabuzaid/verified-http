@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import type { StatementSync } from 'node:sqlite';
 import type { DatabaseSchema, TableSchema } from '../schema/database-schema.ts';
 import { readImage, writeImage } from './image.ts';
 import type { DatabaseImage } from './image.ts';
@@ -13,6 +14,7 @@ class SqliteRows {
   readonly #sql: DatabaseSync;
   readonly #name: string;
   readonly #schema: TableSchema;
+  readonly #statements = new Map<string, StatementSync>();
 
   constructor(sql: DatabaseSync, name: string, schema: TableSchema) {
     this.#sql = sql;
@@ -20,30 +22,35 @@ class SqliteRows {
     this.#schema = schema;
   }
 
+  /** One statement for each text, kept as long as the database: the replay runs the same few statements thousands of times. */
+  prepare(text: string): StatementSync {
+    return this.#statements.getOrInsertComputed(text, () => this.#sql.prepare(text));
+  }
+
   get(id: number): AnyRow | undefined {
-    const record = this.#sql.prepare(`SELECT * FROM "${this.#name}" WHERE id = ?`).get(id);
+    const record = this.prepare(`SELECT * FROM "${this.#name}" WHERE id = ?`).get(id);
     return record ? this.#row(record) : undefined;
   }
 
   all(): AnyRow[] {
-    return this.#sql.prepare(`SELECT * FROM "${this.#name}" ORDER BY id`).all().map((record) => this.#row(record));
+    return this.prepare(`SELECT * FROM "${this.#name}" ORDER BY id`).all().map((record) => this.#row(record));
   }
 
   insert(values: Values): number {
     const columns = this.#schema.names();
     const statement = `INSERT INTO "${this.#name}" (${columns.map((column) => `"${column}"`).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`;
-    return Number(this.#sql.prepare(statement).run(...columns.map((column) => this.#schema.kind(column).store(values[column]))).lastInsertRowid);
+    return Number(this.prepare(statement).run(...columns.map((column) => this.#schema.kind(column).store(values[column]))).lastInsertRowid);
   }
 
   update(id: number, changes: Values): boolean {
     const columns = Object.keys(changes);
     if (columns.length === 0) return this.get(id) !== undefined;
     const statement = `UPDATE "${this.#name}" SET ${columns.map((column) => `"${column}" = ?`).join(', ')} WHERE id = ?`;
-    return Number(this.#sql.prepare(statement).run(...columns.map((column) => this.#schema.kind(column).store(changes[column])), id).changes) > 0;
+    return Number(this.prepare(statement).run(...columns.map((column) => this.#schema.kind(column).store(changes[column])), id).changes) > 0;
   }
 
   delete(id: number): boolean {
-    return Number(this.#sql.prepare(`DELETE FROM "${this.#name}" WHERE id = ?`).run(id).changes) > 0;
+    return Number(this.prepare(`DELETE FROM "${this.#name}" WHERE id = ?`).run(id).changes) > 0;
   }
 
   sum(column: string, group: Values | undefined): number {
@@ -59,9 +66,11 @@ class SqliteRows {
 
   #aggregate(expression: string, group: Values | undefined): unknown {
     const chosen = this.#schema.group(group);
-    const record = chosen
-      ? this.#sql.prepare(`SELECT ${expression} AS result FROM "${this.#name}" WHERE "${chosen.by}" = ?`).get(this.#schema.kind(chosen.by).store(chosen.key))
-      : this.#sql.prepare(`SELECT ${expression} AS result FROM "${this.#name}"`).get();
+    const condition = chosen ? ` WHERE "${chosen.by}" = ?` : '';
+    const statement = this.prepare(`SELECT ${expression} AS result FROM "${this.#name}"${condition}`);
+    // Without this, node:sqlite throws a RangeError of its own for a total that is too large to be exact.
+    statement.setReadBigInts(true);
+    const record = chosen ? statement.get(this.#schema.kind(chosen.by).store(chosen.key)) : statement.get();
     return record?.['result'];
   }
 
@@ -186,7 +195,6 @@ class SqliteTransaction implements Transaction {
 
 /** A real SQL database: SQLite, as built into Node.js. */
 export class SqliteDatabase implements ConcreteDatabase {
-  readonly name = 'sqlite';
   readonly #schema: DatabaseSchema;
   readonly #sql = new DatabaseSync(':memory:');
   readonly #rows: ReadonlyMap<string, SqliteRows>;
@@ -213,7 +221,7 @@ export class SqliteDatabase implements ConcreteDatabase {
     const image: DatabaseImage = Object.fromEntries(
       [...this.#rows].map(([name, rows]) => {
         const schema = this.#schema.table(name);
-        const last = this.#sql.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(name);
+        const last = rows.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(name);
         const kept = rows.all().map((row) => [row.id, schema.names().map((column) => schema.kind(column).store(row[column]))] as const);
         return [name, { nextId: Number(last?.['seq'] ?? 0) + 1, rows: kept }];
       }),
@@ -223,18 +231,17 @@ export class SqliteDatabase implements ConcreteDatabase {
 
   restore(snapshot: string): void {
     const image = readImage(snapshot);
-    for (const name of this.#schema.names()) {
+    for (const [name, rows] of this.#rows) {
       const schema = this.#schema.table(name);
       const table = image[name];
-      this.#sql.exec(`DELETE FROM "${name}"`);
-      this.#sql.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(name);
+      rows.prepare(`DELETE FROM "${name}"`).run();
       const columns = ['id', ...schema.names().map((column) => `"${column}"`)];
-      const insert = this.#sql.prepare(`INSERT INTO "${name}" (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
+      const insert = rows.prepare(`INSERT INTO "${name}" (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
       for (const [id, values] of table?.rows ?? []) insert.run(id, ...values);
       const nextId = table?.nextId ?? 1;
       // SQLite moves the counter when a row comes with its own id, so the counter is set last.
-      this.#sql.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(name);
-      if (nextId > 1) this.#sql.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(name, nextId - 1);
+      rows.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(name);
+      if (nextId > 1) rows.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(name, nextId - 1);
     }
   }
 }

@@ -25,6 +25,5 @@ test('shop: finds which invariant each buggy route breaks across two linked tabl
     ['/customers/delete-buggy', 'VIOLATED, reached', 'PROVED'],
   ]);
   assert.deepEqual(result.provedButBroken, []);
-  assert.deepEqual(result.sqlite.differences, []);
   assert.deepEqual(result.model.differences, []);
 });

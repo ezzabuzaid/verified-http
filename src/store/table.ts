@@ -9,7 +9,7 @@ export type Group<Row> = Partial<Draft<Row>>;
 
 /**
  * The only way a handler reaches its data.
- * The same contract has three implementations: in memory, on SQLite, and symbolic for the checker.
+ * The same contract has two implementations: on SQLite, and symbolic for the checker.
  */
 export interface Table<Row extends { readonly id: number }> {
   get(id: number): Promise<Row | undefined>;
@@ -41,7 +41,6 @@ export interface Transaction {
 
 /** A database with real values, as opposed to the symbolic one. */
 export interface ConcreteDatabase {
-  readonly name: string;
   begin(): Transaction;
   view(): Readonly<Record<string, TableView<AnyRow>>>;
   /** The whole content as one text. Two databases with the same content give the same text. */

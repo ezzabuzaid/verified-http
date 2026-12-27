@@ -79,5 +79,4 @@ void test('a read of the request is real in the replay', async () => {
   assert.ok(!(result instanceof InterruptedCheck));
   // The empty database, and the one with the note that a real request wrote.
   assert.equal(result.replay.states, 2);
-  assert.deepEqual(result.sqlite.differences, []);
 });

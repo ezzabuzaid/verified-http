@@ -24,6 +24,5 @@ test('ledger: finds the rounding bug in decimal numbers, and proves the same log
     ['/bills/weight', 'UNKNOWN', 'UNKNOWN'],
   ]);
   assert.deepEqual(result.provedButBroken, []);
-  assert.deepEqual(result.sqlite.differences, []);
   assert.deepEqual(result.model.differences, []);
 });

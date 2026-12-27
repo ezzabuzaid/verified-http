@@ -3,12 +3,10 @@ import { pathToFileURL } from 'node:url';
 import { METHODS } from 'hono/router';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import { AdmissionCheck } from '../replay/admission-check.ts';
-import { AgreementCheck } from '../replay/agreement-check.ts';
 import { Action, StateExplorer } from '../replay/state-explorer.ts';
 import type { Exploration } from '../replay/state-explorer.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
 import { ClockEnded, startSmt } from '../smt/smt.ts';
-import { MemoryDatabase } from '../store/memory-database.ts';
 import { SqliteDatabase } from '../store/sqlite-database.ts';
 import { AppLoader } from './app-loader.ts';
 import { InterruptedCheck } from './check-result.ts';
@@ -85,10 +83,7 @@ function millisecondsSince(started: number): number {
   return Math.round(performance.now() - started);
 }
 
-/**
- * Checks the file of one app: it proves each route, replays real requests, and compares the two.
- * The solver keeps threads that never end, so a process that ran a check must be ended with `process.exit`.
- */
+/** Checks the file of one app: it proves each route, replays real requests, and compares the two. */
 export class AppCheck {
   readonly #file: string;
   readonly #depth: number;
@@ -131,15 +126,9 @@ export class AppCheck {
     strays.refuseFailure();
 
     const replayStarted = performance.now();
-    const explorer = new StateExplorer(app, new MemoryDatabase(schema), invariants, replayClock);
+    const explorer = new StateExplorer(app, new SqliteDatabase(schema), invariants, replayClock);
     const exploration = await executions.replay(() => explorer.explore(actionsOf(reports), this.#depth));
     const replay = { depth: this.#depth, states: exploration.states, requests: exploration.transitions.length, milliseconds: millisecondsSince(replayStarted) };
-
-    const sqliteStarted = performance.now();
-    const repeated = everyNth(exploration.transitions, 2_000);
-    const agreement = new AgreementCheck(app, new SqliteDatabase(schema), replayClock);
-    const disagreements = await executions.replay(() => agreement.disagreements(repeated));
-    const sqlite = { requests: repeated.length, differences: disagreements, milliseconds: millisecondsSince(sqliteStarted) };
 
     const modelStarted = performance.now();
     const admitted = everyNth(exploration.transitions, 60);
@@ -157,7 +146,6 @@ export class AppCheck {
       replay,
       notJudged: [...exploration.notJudged].map(([invariant, reason]) => ({ invariant, reason })),
       provedButBroken: provedButBroken(reports, exploration),
-      sqlite,
       model,
     };
   }

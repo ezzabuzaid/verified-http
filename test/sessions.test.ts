@@ -22,6 +22,5 @@ test('sessions: finds the bug in date arithmetic, and proves the correct routes'
     ['/sessions/shorten-buggy', 'VIOLATED, reached'],
   ]);
   assert.deepEqual(result.provedButBroken, []);
-  assert.deepEqual(result.sqlite.differences, []);
   assert.deepEqual(result.model.differences, []);
 });

@@ -124,7 +124,7 @@ class TextField extends InputField {
   }
 
   fromSolver(text: string): unknown {
-    return text.replace(/^"|"$/g, '');
+    return text;
   }
 
   is(smt: Smt, term: Term, value: unknown): BoolTerm {

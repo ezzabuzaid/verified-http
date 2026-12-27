@@ -24,13 +24,6 @@ export interface RouteResult {
   readonly findings: readonly Finding[];
 }
 
-/** Real requests that were compared with something else, and those on which the two differ. */
-export interface CrossCheck {
-  readonly requests: number;
-  readonly differences: readonly string[];
-  readonly milliseconds: number;
-}
-
 /** Real requests that were put to the symbolic model. Each is in one of the three groups. */
 export interface ModelCheck {
   readonly allowed: number;
@@ -64,8 +57,6 @@ export interface CheckResult {
   readonly notJudged: readonly { readonly invariant: string; readonly reason: string }[];
   /** Each route and invariant that the prover called PROVED and the replay broke. */
   readonly provedButBroken: readonly string[];
-  /** The in-memory database against SQLite. */
-  readonly sqlite: CrossCheck;
   /** The symbolic model against real requests. */
   readonly model: ModelCheck;
 }
