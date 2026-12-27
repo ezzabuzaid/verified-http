@@ -1,4 +1,4 @@
-import type { Execution } from '../../check/execution.ts';
+import type { Execution, OpenRun } from '../../check/execution.ts';
 import type { DatabaseSchema, TableSchema } from '../../schema/database-schema.ts';
 import type { BoolTerm, IntTerm, Smt } from '../../smt/smt.ts';
 import { columnForm, constantForm } from '../../symbolic/linear-form.ts';
@@ -9,6 +9,56 @@ import { SymbolicTable } from './symbolic-table.ts';
 import { TableState } from './table-state.ts';
 
 /**
+ * The tables as a handler works on them: their states now, and the rows that it named.
+ * Only `SymbolicDatabase.open` gives it, and only until the handler answers. So ask for it at each use, and never keep it.
+ */
+export class OpenDatabase {
+  readonly run: OpenRun;
+  readonly states: Map<string, TableState>;
+  readonly touched = new Map<string, readonly IntTerm[]>();
+  readonly noted: IntTerm[] = [];
+  #sweep: RowSweep | undefined;
+
+  constructor(run: OpenRun, states: ReadonlyMap<string, TableState>) {
+    this.run = run;
+    this.states = new Map(states);
+  }
+
+  state(table: string): TableState {
+    const state = this.states.get(table);
+    if (!state) throw new TypeError(`the database has no table "${table}"`);
+    return state;
+  }
+
+  replace(table: string, state: TableState): void {
+    this.states.set(table, state);
+  }
+
+  /** Records a row that the handler read or wrote. The lemmas about totals name these rows. */
+  touch(table: string, id: IntTerm): void {
+    const already = this.touched.get(table) ?? [];
+    if (already.some((each) => String(each) === String(id))) return;
+    this.touched.set(table, [...already, id]);
+    this.noted.push(id);
+  }
+
+  /** Records an id that can name a group: a new id, or the value of a link. */
+  note(id: IntTerm): void {
+    this.noted.push(id);
+  }
+
+  /** Starts a loop over rows, or ends it. */
+  sweep(sweep: RowSweep | undefined): void {
+    this.#sweep = sweep;
+    this.run.hand(sweep);
+  }
+
+  get activeSweep(): RowSweep | undefined {
+    return this.#sweep;
+  }
+}
+
+/**
  * Every table of an app, in any state at all, for one run of one handler.
  * It keeps the state before the request and the state that the handler made of it.
  */
@@ -17,22 +67,19 @@ export class SymbolicDatabase {
   readonly #smt: Smt;
   readonly #execution: Execution;
   readonly #before: ReadonlyMap<string, TableState>;
-  readonly #current: Map<string, TableState>;
-  readonly #touched = new Map<string, IntTerm[]>();
-  readonly #noted: IntTerm[] = [];
-  #sweep: RowSweep | undefined;
+  readonly #current: OpenDatabase;
 
   constructor(schema: DatabaseSchema, smt: Smt, execution: Execution) {
     this.#schema = schema;
     this.#smt = smt;
     this.#execution = execution;
     this.#before = new Map(schema.names().map((name) => [name, this.#anyState(name, schema.table(name))]));
-    this.#current = new Map(this.#before);
+    this.#current = new OpenDatabase(execution.open('the store'), this.#before);
   }
 
   /** The tables as a handler receives them. */
   tables(): Readonly<Record<string, Table<AnyRow>>> {
-    return Object.fromEntries(this.#schema.names().map((name) => [name, new SymbolicTable(name, this.#schema.table(name), this.#smt, this.#execution, this)]));
+    return Object.fromEntries(this.#schema.names().map((name) => [name, new SymbolicTable(name, this.#schema.table(name), this.#smt, this)]));
   }
 
   before(): ReadonlyMap<string, TableState> {
@@ -40,46 +87,26 @@ export class SymbolicDatabase {
   }
 
   after(): ReadonlyMap<string, TableState> {
+    return this.#current.states;
+  }
+
+  /**
+   * The tables, for the work of a handler. After the answer it throws, as `Execution.open` does.
+   * @param use what the handler uses, such as `update() of the table "orders"`
+   */
+  open(use: string): OpenDatabase {
+    this.#execution.open(use);
     return this.#current;
   }
 
-  state(table: string): TableState {
-    const state = this.#current.get(table);
-    if (!state) throw new TypeError(`the database has no table "${table}"`);
-    return state;
-  }
-
-  replace(table: string, state: TableState): void {
-    this.#current.set(table, state);
-  }
-
-  /** Records a row that the handler read or wrote. The lemmas about totals name these rows. */
-  touch(table: string, id: IntTerm): void {
-    const already = this.touched(table);
-    if (already.some((each) => String(each) === String(id))) return;
-    this.#touched.set(table, [...already, id]);
-    this.#noted.push(id);
-  }
-
+  /** The rows that the handler read or wrote. */
   touched(table: string): readonly IntTerm[] {
-    return this.#touched.get(table) ?? [];
+    return this.#current.touched.get(table) ?? [];
   }
 
-  /** Records an id that can name a group: a new id, or the value of a link. */
-  note(id: IntTerm): void {
-    this.#noted.push(id);
-  }
-
+  /** The ids that can name a group. */
   noted(): readonly IntTerm[] {
-    return this.#noted;
-  }
-
-  sweep(sweep: RowSweep | undefined): void {
-    this.#sweep = sweep;
-  }
-
-  get activeSweep(): RowSweep | undefined {
-    return this.#sweep;
+    return this.#current.noted;
   }
 
   /** What is true of every stored row before the request: each value is one that its column holds. */

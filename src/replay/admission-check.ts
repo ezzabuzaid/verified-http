@@ -49,7 +49,7 @@ export class AdmissionCheck {
   async #admission(transition: Transition): Promise<'allowed' | 'refused' | 'undecided'> {
     let admission: 'refused' | 'undecided' = 'refused';
     for await (const run of this.#runner.paths(transition.action.route)) {
-      if (run.execution.reasonGivenUp) return 'allowed';
+      if (run.reasonGivenUp) return 'allowed';
       if (run.status !== transition.status) continue;
       const after = run.committed ? run.database.after() : run.database.before();
       const statements = [
@@ -60,7 +60,7 @@ export class AdmissionCheck {
         ...this.#request(run, transition),
         this.#smt.equal(run.execution.clock, this.#smt.intValue(transition.clock)),
       ];
-      const answer = await this.#smt.solve(statements);
+      const answer = await this.#smt.solve(statements, 20_000_000);
       if (answer instanceof Satisfiable) return 'allowed';
       if (answer instanceof Undecided) admission = 'undecided';
     }

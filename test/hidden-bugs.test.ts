@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from '@zukhruf/parameterized-test';
 import { AppCheck } from '../src/check/app-check.ts';
+import { InterruptedCheck } from '../src/check/check-result.ts';
 
 const file = join(import.meta.dirname, 'apps/hidden-bugs.ts');
 
@@ -11,6 +12,7 @@ void test('hidden bugs: the bug with nothing before it is found', async () => {
 
   const result = await check.check();
 
+  assert.ok(!(result instanceof InterruptedCheck));
   const labels = result.routes.find((route) => route.path === '/bug')?.findings.map((finding) => finding.label);
   assert.deepEqual(labels, ['VIOLATED']);
 });
@@ -43,6 +45,7 @@ void test.each(
 
       const result = await check.check();
 
+      assert.ok(!(result instanceof InterruptedCheck));
       const verdicts = result.routes.find((route) => route.path === path)?.findings.map((finding) => (finding.label === 'UNKNOWN' ? `UNKNOWN: ${finding.reason}` : finding.label));
       assert.equal(verdicts?.length, 1);
       assert.match(verdicts[0] ?? '', new RegExp(`^VIOLATED$|^UNKNOWN: .*(${named.source})`, named.flags));

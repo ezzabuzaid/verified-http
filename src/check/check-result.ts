@@ -39,6 +39,19 @@ export interface ModelCheck {
   readonly milliseconds: number;
 }
 
+/** The end of a check that the clock stopped. It has no routes and no verdicts, because such a run says nothing about the app. */
+export class InterruptedCheck {
+  readonly cause: string;
+
+  constructor(cause: string) {
+    this.cause = cause;
+  }
+
+  describe(): string {
+    return `the machine was too slow, or something hung. This run says nothing about the app, so run the check again (${this.cause})`;
+  }
+}
+
 /** What the checker found in one app. */
 export interface CheckResult {
   readonly invariants: readonly string[];

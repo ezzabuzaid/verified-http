@@ -101,7 +101,7 @@ export class Operators {
   /** The condition of an `if`, a `? :` or a loop. */
   branch(condition: unknown): boolean {
     this.#usable(condition);
-    if (condition instanceof SymbolicBoolean) return (this.#executions.current() ?? refuse('an invariant must be a plain condition, without "if" or "? :"')).decide(condition.term);
+    if (condition instanceof SymbolicBoolean) return (this.#executions.current() ?? refuse('an invariant must be a plain condition, without "if" or "? :"')).open('a condition').decide(condition.term);
     return asSymbolic(condition) ? refuse('a condition on a value that is not true or false') : Boolean(condition);
   }
 
@@ -145,6 +145,7 @@ export class Operators {
   }
 
   #usable(value: unknown): void {
+    if (asSymbolic(value)) this.#executions.current()?.open('a value of the request or of a row');
     assertUsable(value);
     if ((typeof value === 'object' || typeof value === 'function') && value !== null && this.#outside.has(value)) refuse('the handler uses a value from outside the store');
   }

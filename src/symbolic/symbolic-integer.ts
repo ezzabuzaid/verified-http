@@ -79,7 +79,7 @@ export class SymbolicInteger extends Symbolic {
   /** JavaScript keeps whole numbers exact only below 2^53. The checker must prove that the result stays there. */
   #exact(term: IntTerm, scope: Scope | undefined, linear: LinearForm | undefined): SymbolicInteger {
     const safe = this.#smt.intValue(Number.MAX_SAFE_INTEGER);
-    executions.current()?.oblige('whole-number arithmetic stays exact (below 2^53)', this.#smt.and(term.le(safe), term.ge(safe.neg())));
+    executions.current()?.open('whole-number arithmetic').oblige('whole-number arithmetic stays exact (below 2^53)', this.#smt.and(term.le(safe), term.ge(safe.neg())));
     return new SymbolicInteger(this.#smt, term, scope, linear);
   }
 

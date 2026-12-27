@@ -52,53 +52,40 @@ export interface RowDecider {
   conditions(): readonly BoolTerm[];
 }
 
-/** One run of one handler along one path, on symbolic values. */
-export class Execution {
-  readonly clock: IntTerm;
-  readonly smt: Smt;
+/**
+ * What a handler may do with its run: it takes decisions, and it adds facts.
+ * Only `Execution.open` gives it, and only until the handler answers. So ask for it at each use, and never keep it.
+ */
+export class OpenRun {
+  readonly path: BoolTerm[] = [];
+  readonly obligations: Obligation[] = [];
+  readonly #execution: Execution;
   readonly #decisions: Decisions;
-  readonly #path: BoolTerm[] = [];
-  readonly #obligations: Obligation[] = [];
-  #gaveUp: string | undefined;
-  #failure: unknown;
   #rowDecider: RowDecider | undefined;
   readonly #context: BoolTerm[] = [];
   #plain = 0;
-  #fuel = 1_000;
-  #calls = 1_000;
 
-  constructor(smt: Smt, decisions: Decisions, clock: IntTerm) {
-    this.smt = smt;
+  constructor(execution: Execution, decisions: Decisions) {
+    this.#execution = execution;
     this.#decisions = decisions;
-    this.clock = clock;
   }
 
   /** A condition on a symbolic value: take one side now; a later run takes the other side. */
   decide(condition: BoolTerm): boolean {
-    if (this.#plain > 0) this.giveUp('a filter must be a plain condition, without "if" or "? :"');
+    if (this.#plain > 0) this.#execution.giveUp('a filter must be a plain condition, without "if" or "? :"');
     if (this.#rowDecider) return this.#rowDecider.decide(condition);
     const taken = this.#decisions.take();
-    this.#path.push(taken ? condition : this.smt.not(condition));
+    this.path.push(taken ? condition : this.#execution.smt.not(condition));
     return taken;
   }
 
   /** A fact about the world of this run, such as "a new id is not in use". */
   assume(fact: BoolTerm): void {
-    this.#path.push(fact);
+    this.path.push(fact);
   }
 
   oblige(description: string, holds: BoolTerm): void {
-    this.#obligations.push(new Obligation(description, holds, [...this.#path, ...this.#context, ...(this.#rowDecider?.conditions() ?? [])]));
-  }
-
-  giveUp(reason: string): never {
-    this.abandon(reason);
-    throw new GaveUp(reason);
-  }
-
-  /** Records that the run cannot be followed, when there is no handler code to stop. */
-  abandon(reason: string): void {
-    this.#gaveUp ??= reason;
+    this.obligations.push(new Obligation(description, holds, [...this.path, ...this.#context, ...(this.#rowDecider?.conditions() ?? [])]));
   }
 
   /** Runs a filter on a row that is known to exist. A filter may not ask a yes-or-no question. */
@@ -121,8 +108,57 @@ export class Execution {
   get inRowLoop(): boolean {
     return this.#rowDecider !== undefined;
   }
+}
 
-  /** One step of a loop. A loop that takes too many steps ends the run. */
+/**
+ * One run of one handler along one path, on symbolic values.
+ * The run is open until the handler answers. A real host keeps the writes at that moment and refuses each later use of the store, so a closed run refuses it too.
+ */
+export class Execution {
+  readonly clock: IntTerm;
+  readonly smt: Smt;
+  readonly #decisions: Decisions;
+  readonly #run: OpenRun;
+  /** The one way to the run. An answer replaces it with a way that refuses. */
+  #way: (use: string) => OpenRun = () => this.#run;
+  #gaveUp: string | undefined;
+  #failure: unknown;
+  #fuel = 1_000;
+  #calls = 1_000;
+
+  constructor(smt: Smt, decisions: Decisions, clock: IntTerm) {
+    this.smt = smt;
+    this.#decisions = decisions;
+    this.#run = new OpenRun(this, decisions);
+    this.clock = clock;
+  }
+
+  /**
+   * The run, for the handler and for everything that works for it. After the answer it gives the run up and throws.
+   * @param use what the handler uses, such as `a condition`. The reason names it.
+   */
+  open(use: string): OpenRun {
+    return this.#way(use);
+  }
+
+  /** The handler answered, or it can only wait. What it does from now on is not part of the request. */
+  close(): void {
+    // A loop writes at its end, for all rows at once. A real loop has changed some of the rows by now.
+    if (this.#run.inRowLoop) this.abandon('the handler answered before its loop over the rows of a table ended');
+    this.#way = (use) => this.giveUp(`the handler went on working after it answered: it used ${use}`);
+  }
+
+  giveUp(reason: string): never {
+    this.abandon(reason);
+    throw new GaveUp(reason);
+  }
+
+  /** Records that the run cannot be followed, when there is no handler code to stop. */
+  abandon(reason: string): void {
+    this.#gaveUp ??= reason;
+  }
+
+  /** One step of a loop. A loop that takes too many steps ends the run. Late work counts too, because it can also have no end. */
   tick(): void {
     this.#fuel -= 1;
     if (this.#fuel < 0) this.giveUp('a loop ran for more than 1,000 steps');
@@ -147,11 +183,11 @@ export class Execution {
   }
 
   get path(): readonly BoolTerm[] {
-    return this.#path;
+    return this.#run.path;
   }
 
   get obligations(): readonly Obligation[] {
-    return this.#obligations;
+    return this.#run.obligations;
   }
 
   nextDecisions(): Decisions | undefined {

@@ -1,6 +1,5 @@
 import { Decisions, Execution, executions, Unsupported } from '../../src/check/execution.ts';
 import type { Obligation } from '../../src/check/execution.ts';
-import { DeadlineExceeded } from '../../src/host/deadline.ts';
 import type { Deadline } from '../../src/host/deadline.ts';
 import { Satisfiable, Undecided } from '../../src/smt/smt.ts';
 import type { BoolTerm, Smt } from '../../src/smt/smt.ts';
@@ -140,13 +139,9 @@ export class Judge {
     const paths: Path[] = [];
     for (let decisions: Decisions | undefined = new Decisions(); decisions; ) {
       const execution: Execution = new Execution(this.#smt, decisions, this.#smt.int('now'));
-      try {
-        const ending = await executions.run(execution, () => this.#deadline.race(runAsRoute(handler, kind.symbolic(this.#smt, 'v'), kind.symbolic(this.#smt, 'w'))));
-        paths.push({ conditions: execution.path, obligations: execution.obligations, ending });
-      } catch (error) {
-        if (!(error instanceof DeadlineExceeded)) throw error;
-        execution.abandon('the handler did not finish in time');
-      }
+      // The clock is only a guard against a hang. When it ends a path, the judge fails, because that says nothing about the snippet.
+      const ending = await executions.run(execution, () => this.#deadline.race(runAsRoute(handler, kind.symbolic(this.#smt, 'v'), kind.symbolic(this.#smt, 'w'))));
+      paths.push({ conditions: execution.path, obligations: execution.obligations, ending });
       if (paths.length === 256) execution.abandon('the handler has more than 256 paths');
       if (execution.reasonGivenUp !== undefined) return new Refused(execution.reasonGivenUp);
       decisions = execution.nextDecisions();
@@ -202,7 +197,7 @@ export class Judge {
 
   /** Whether all the statements can be true at once. */
   async #canHold(statements: readonly BoolTerm[]): Promise<boolean | Undecided> {
-    const answer = await this.#smt.solve(statements);
+    const answer = await this.#smt.solve(statements, 20_000_000);
     return answer instanceof Undecided ? answer : answer instanceof Satisfiable;
   }
 }

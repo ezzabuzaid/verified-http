@@ -70,8 +70,8 @@ export class RouteProver {
     for await (const run of this.#runner.paths(route)) {
       paths += 1;
       shape ??= run.request.shape;
-      if (run.execution.reasonGivenUp) {
-        settle(new Unknown(run.execution.reasonGivenUp));
+      if (run.reasonGivenUp) {
+        settle(new Unknown(run.reasonGivenUp));
         break;
       }
       const premises = this.#premises(run);
@@ -99,12 +99,10 @@ export class RouteProver {
     const candidate = aboutNamedRows instanceof Satisfiable ? aboutNamedRows : undefined;
     const after = new SymbolicView(this.#smt, this.#schema, this.#after(run));
     const holdsAfter = conditionTerm(this.#smt, this.#invariant(name)(after.tables()));
-    const aboutAllRows = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...run.execution.path, this.#smt.not(holdsAfter)], candidate ? 5_000 : 20_000);
+    const aboutAllRows = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...run.execution.path, this.#smt.not(holdsAfter)], candidate ? 5_000_000 : 20_000_000);
     if (aboutAllRows instanceof Unsatisfiable) return undefined;
     if (aboutAllRows instanceof Satisfiable) return new Violated(this.#counterexample(run, aboutAllRows));
     if (candidate) return new Violated(this.#counterexample(run, candidate));
-    // When the clock ended either question, the verdict can differ on another run, so the clock is the one to name.
-    if (aboutNamedRows instanceof Undecided && aboutNamedRows.endedBy === 'clock') return new Unknown(aboutNamedRows.describe());
     return new Unknown(aboutAllRows.describe());
   }
 
@@ -122,8 +120,8 @@ export class RouteProver {
         const before = view.assumed(run.database.before(), named);
         const hold = Object.keys(this.#invariants).map((each) => conditionTerm(this.#smt, this.#invariant(each)(before)));
         const statements = [...run.requestFacts(), ...run.database.wellFormedAt(named), ...hold, ...premises.lemmas, ...run.execution.path, ...view.sideConditions, this.#smt.not(holdsAfter)];
-        // Decimal numbers are slow for the solver: one case can take half a minute.
-        const answer = await this.#smt.solve(statements, 60_000);
+        // Decimal numbers are slow for the solver: the case of examples/ledger.ts takes 19 to 56 million steps, which can be half a minute.
+        const answer = await this.#smt.solve(statements, 60_000_000);
         if (!(answer instanceof Unsatisfiable)) return answer;
         cases = view.cases;
       }
@@ -147,7 +145,7 @@ export class RouteProver {
   /** Something that the model needs and that the solver could not show, such as "this sum stays exact". */
   async #unmetObligation(run: SymbolicRun, premises: Premises): Promise<string | undefined> {
     for (const obligation of run.execution.obligations) {
-      const answer = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...obligation.path, this.#smt.not(obligation.holds)]);
+      const answer = await this.#smt.solve([...premises.quantified, ...premises.lemmas, ...obligation.path, this.#smt.not(obligation.holds)], 20_000_000);
       if (answer instanceof Satisfiable) return `the checker cannot show that ${obligation.description}`;
       if (answer instanceof Undecided) return `the checker cannot show that ${obligation.description}: ${answer.describe()}`;
     }

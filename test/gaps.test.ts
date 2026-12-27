@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from '@zukhruf/parameterized-test';
 import { AppCheck } from '../src/check/app-check.ts';
+import { InterruptedCheck } from '../src/check/check-result.ts';
 
 // Each route has a real bug, so PROVED is wrong. Today the checker says PROVED for all six.
 void test.each(['/behind-switch', '/behind-typeof', '/behind-boolean', '/behind-set', '/behind-includes', '/behind-module-state'], (path) =>
@@ -10,6 +11,7 @@ void test.each(['/behind-switch', '/behind-typeof', '/behind-boolean', '/behind-
 
     const result = await check.check();
 
+    assert.ok(!(result instanceof InterruptedCheck));
     const labels = result.routes.find((route) => route.path === path)?.findings.map((finding) => finding.label);
     assert.equal(labels?.length, 1);
     assert.notEqual(labels[0], 'PROVED');

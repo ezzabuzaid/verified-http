@@ -13,6 +13,7 @@ export class CheckSession {
   }
 
   input(schema: z.ZodType): unknown {
+    this.#execution.open('the body of the request');
     return this.#request.read(schema);
   }
 

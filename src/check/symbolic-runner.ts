@@ -1,12 +1,11 @@
 import { CheckSession } from '../app/check-session.ts';
-import { DeadlineExceeded } from '../host/deadline.ts';
-import type { Deadline } from '../host/deadline.ts';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
 import type { BoolTerm, Smt } from '../smt/smt.ts';
 import { SymbolicDatabase } from '../store/symbolic/symbolic-database.ts';
 import { Decisions, Execution, executions } from './execution.ts';
 import { SymbolicRequest } from './symbolic-request.ts';
+import { runUntilItWaits, StillWaiting } from './waiting.ts';
 
 export interface Route {
   readonly method: string;
@@ -22,6 +21,8 @@ export class SymbolicRun {
   readonly database: SymbolicDatabase;
   readonly request: SymbolicRequest;
   readonly status: number;
+  /** Why the checker cannot follow this path. It is read once, so late work that a timer starts cannot change a verdict. */
+  readonly reasonGivenUp: string | undefined;
   readonly #smt: Smt;
 
   constructor(smt: Smt, execution: Execution, database: SymbolicDatabase, request: SymbolicRequest, status: number) {
@@ -30,6 +31,7 @@ export class SymbolicRun {
     this.database = database;
     this.request = request;
     this.status = status;
+    this.reasonGivenUp = execution.reasonGivenUp;
   }
 
   /** A request that fails is undone, so only a request that succeeds changes the data. */
@@ -55,13 +57,11 @@ export class SymbolicRunner {
   readonly #smt: Smt;
   readonly #app: RequestTarget;
   readonly #schema: DatabaseSchema;
-  readonly #deadline: Deadline;
 
-  constructor(smt: Smt, app: RequestTarget, schema: DatabaseSchema, deadline: Deadline) {
+  constructor(smt: Smt, app: RequestTarget, schema: DatabaseSchema) {
     this.#smt = smt;
     this.#app = app;
     this.#schema = schema;
-    this.#deadline = deadline;
   }
 
   async *paths(route: Route): AsyncGenerator<SymbolicRun> {
@@ -71,16 +71,27 @@ export class SymbolicRunner {
       const request = new SymbolicRequest(this.#smt);
       const init = { method: route.method, headers: { 'content-type': 'application/json' }, body: '{}' };
       const env = { ...database.tables(), check: new CheckSession(execution, request) };
+      const response = await runUntilItWaits(() => executions.run(execution, () => this.#answer(execution, route.path, init, env)));
       let status = 500;
-      try {
-        status = (await this.#deadline.race(executions.run(execution, async () => this.#app.request(route.path, init, env)))).status;
-      } catch (error) {
-        if (!(error instanceof DeadlineExceeded)) throw error;
-        execution.abandon('the handler did not finish in time');
+      if (response instanceof StillWaiting) {
+        execution.abandon('the handler waits for something outside the store: a timer, a network call or a promise that nothing resolves');
+        execution.close();
+      } else {
+        status = response.status;
       }
       if (count === 256) execution.abandon('the handler has more than 256 paths');
-      yield new SymbolicRun(this.#smt, execution, database, request, status);
-      decisions = execution.reasonGivenUp ? undefined : execution.nextDecisions();
+      const run: SymbolicRun = new SymbolicRun(this.#smt, execution, database, request, status);
+      decisions = run.reasonGivenUp ? undefined : execution.nextDecisions();
+      yield run;
+    }
+  }
+
+  /** The answer of the handler. The run closes with it, before any work that the handler did not await can go on. */
+  async #answer(execution: Execution, path: string, init: RequestInit, env: object): Promise<Response> {
+    try {
+      return await this.#app.request(path, init, env);
+    } finally {
+      execution.close();
     }
   }
 }

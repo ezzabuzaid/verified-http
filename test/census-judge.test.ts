@@ -41,14 +41,14 @@ void test('judge: it does not read `.then` of a result, so a checker that refuse
 void test('judge: a question that the solver does not answer is NOT DECIDED, counts as wrong, and names the limit', async () => {
   using loader = new SnippetLoader();
   const smt = await startSmt();
-  // The solver is outside the project, and no question makes it run out of time in a short test.
-  mock.method(smt, 'solve', async () => new Undecided('clock'));
+  // The solver is outside the project, and a question that takes all the steps of the judge is too slow for a test.
+  mock.method(smt, 'solve', async () => new Undecided(20_000_000, 20_000_000));
   const judge = new Judge(smt, loader, new Deadline(5_000));
   const snippet = { ...bare, kinds: [integer], body: "return TEST(v) ? 'yes' : 'no';" };
 
   const outcome = await judge.judge(snippet, integer);
 
-  assert.match(outcome.describe(), /^NOT DECIDED: request 1, v=0, w=1: the time limit ended a question to the solver/);
+  assert.match(outcome.describe(), /^NOT DECIDED: request 1, v=0, w=1: the step limit ended a question to the solver/);
   assert.equal(new Census([{ snippet, kind: integer, outcome }]).wrong.length, 1);
 });
 

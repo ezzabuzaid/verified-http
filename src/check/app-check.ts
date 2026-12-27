@@ -1,15 +1,15 @@
 import { pathToFileURL } from 'node:url';
-import { Deadline } from '../host/deadline.ts';
 import type { RequestTarget } from '../host/transactional-host.ts';
 import { AdmissionCheck } from '../replay/admission-check.ts';
 import { AgreementCheck } from '../replay/agreement-check.ts';
 import { Action, StateExplorer } from '../replay/state-explorer.ts';
 import type { Exploration } from '../replay/state-explorer.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
-import { startSmt } from '../smt/smt.ts';
+import { ClockEnded, startSmt } from '../smt/smt.ts';
 import { MemoryDatabase } from '../store/memory-database.ts';
 import { SqliteDatabase } from '../store/sqlite-database.ts';
 import { AppLoader } from './app-loader.ts';
+import { InterruptedCheck } from './check-result.ts';
 import type { CheckResult, Finding, RouteResult } from './check-result.ts';
 import { replayClock } from './manual-clock.ts';
 import { Rewriter } from './rewriter.ts';
@@ -89,13 +89,22 @@ export class AppCheck {
     this.#depth = depth;
   }
 
-  async check(): Promise<CheckResult> {
+  async check(): Promise<CheckResult | InterruptedCheck> {
+    try {
+      return await this.#result();
+    } catch (error) {
+      if (error instanceof ClockEnded) return new InterruptedCheck(error.message);
+      throw error;
+    }
+  }
+
+  async #result(): Promise<CheckResult> {
     const smt = await startSmt();
     const { app, schema, invariants } = await this.#load();
     const routes = distinctRoutes(app.routes);
 
     const proveStarted = performance.now();
-    const runner = new SymbolicRunner(smt, app, schema, new Deadline(2_000));
+    const runner = new SymbolicRunner(smt, app, schema);
     const prover = new RouteProver(smt, runner, schema, invariants);
     const reports: RouteReport[] = [];
     for (const route of routes) reports.push(await prover.prove(route));

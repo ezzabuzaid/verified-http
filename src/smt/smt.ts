@@ -1,5 +1,5 @@
 import { init } from 'z3-solver';
-import type { Arith, Bool, Context, Expr, FP, FPRM, FPSort, Model, Seq, Sort, Z3LowLevel } from 'z3-solver';
+import type { Arith, Bool, Context, Expr, FP, FPRM, FPSort, Model, Seq, Solver, Sort, Z3LowLevel } from 'z3-solver';
 
 /** A formula that the solver reasons about. It stands for a value that is not known yet. */
 export type Term = Expr<'main'>;
@@ -59,41 +59,85 @@ export class Satisfiable {
 /** No values can make every statement true. This is the answer that proves an invariant. */
 export class Unsatisfiable {}
 
-/** What ended a question that has no answer: the clock, the step limit, or the solver itself, which gives up on some questions before any limit. */
-type Ending = 'clock' | 'steps' | 'solver';
-
-const ENDINGS: Readonly<Record<Ending, string>> = {
-  clock: 'the time limit ended a question to the solver, so the result can differ on another run or another machine',
-  steps: 'the step limit ended a question to the solver',
-  solver: 'the solver gave up on a question before any limit',
-};
-
-/** The solver stopped without an answer. */
+/** The solver stopped without an answer. The steps that it took say why, and the load of the machine does not change them. */
 export class Undecided {
-  readonly endedBy: Ending;
+  readonly used: number;
+  readonly limit: number;
 
-  constructor(endedBy: Ending) {
-    this.endedBy = endedBy;
+  constructor(used: number, limit: number) {
+    this.used = used;
+    this.limit = limit;
   }
 
   describe(): string {
-    return ENDINGS[this.endedBy];
+    return this.used >= this.limit ? 'the step limit ended a question to the solver' : 'the solver gave up on a question before any limit';
   }
 }
 
 export type Answer = Satisfiable | Unsatisfiable | Undecided;
 
 /**
- * The steps of the solver that one millisecond of a time limit is worth.
- * On an idle machine we measured 1,240 to 3,300 steps in a millisecond for the questions of the examples, so they run out of steps first.
- * That is not a promise: on a shared core we measured about 430 steps in a millisecond, and there the clock ended a question first.
- * The decimal question of examples/ledger.ts needs 19 to 56 million steps, so 60 seconds must be worth more than that.
+ * The clock ended a question before the solver took its steps. This is no answer, because it depends on the speed of the machine.
+ * So it is an error, and no code can take it for an `Answer`.
  */
-const STEPS_PER_MILLISECOND = 1_000;
+export class ClockEnded extends Error {
+  constructor(used: number, limit: number, milliseconds: number) {
+    super(`a question to the solver had no answer after ${milliseconds} ms, with ${used} of its ${limit} steps taken`);
+  }
+}
+
+/**
+ * The clock of a question allows a solver that takes only this many steps in a millisecond.
+ * We measured 490 to 3,300 on an idle machine and about 430 on a shared core. So only a hang or a far slower machine lets the clock end a question.
+ */
+const SLOWEST_STEPS_PER_MILLISECOND = 100;
+
+/** Code used the solver while a question ran. This is a mistake in the caller, never an answer. */
+export class SolverBusy extends Error {
+  constructor(call: string) {
+    super(`"${call}" was called while the solver works on a question: both would change the same memory`);
+  }
+}
+
+/**
+ * What the package itself calls while a question runs: the question, the read of its error code, and the release of an object that JavaScript collected.
+ * The solver allows a release from another thread, because the package turns that on for each context.
+ */
+const SAFE_DURING_A_QUESTION = /^solver_check_assumptions$|^get_error_code$|dec_ref$/;
+
+/**
+ * Lets the solver do one thing at a time. A question runs in the solver's own thread, and everything else runs in the thread of JavaScript, on the same memory.
+ * Every term, also one that a method of another term makes, comes from a function of the package's low-level `Z3` object. So the guard is on those functions, all of them.
+ */
+export class SolverTurns {
+  #asking = false;
+
+  constructor(z3: Z3LowLevel['Z3']) {
+    for (const [name, call] of Object.entries<unknown>({ ...z3 })) {
+      if (typeof call !== 'function' || SAFE_DURING_A_QUESTION.test(name)) continue;
+      const guarded = (...parts: unknown[]): unknown => {
+        if (this.#asking) throw new SolverBusy(name);
+        return Reflect.apply(call, z3, parts);
+      };
+      Object.assign(z3, { [name]: guarded });
+    }
+  }
+
+  /** Runs one question. Until it ends, every other call of the solver throws `SolverBusy`. */
+  async ask<Result>(question: () => Promise<Result>): Promise<Result> {
+    this.#asking = true;
+    try {
+      return await question();
+    } finally {
+      this.#asking = false;
+    }
+  }
+}
 
 /** The one place that talks to Z3. Everything else builds and asks through it. */
 export class Smt {
   readonly #z3: Context<'main'>;
+  readonly #turns: SolverTurns;
   readonly #double: FPSort<'main'>;
   readonly #nearest: FPRM<'main'>;
   /**
@@ -103,8 +147,9 @@ export class Smt {
   readonly #models: Model<'main'>[] = [];
   #names = 0;
 
-  constructor(z3: Context<'main'>) {
+  constructor(z3: Context<'main'>, turns: SolverTurns) {
     this.#z3 = z3;
+    this.#turns = turns;
     this.#double = z3.Float.sort64();
     this.#nearest = z3.FloatRM.RNE();
   }
@@ -255,18 +300,27 @@ export class Smt {
 
   /**
    * Asks whether any values make every statement true at once.
-   * A question that is too hard ends after a number of steps, which is the same in every run.
-   * The time limit is for safety: a question that it ends can give another result on another run or another machine.
+   * A question that is too hard ends after `steps` steps, which is the same in every run.
+   * The clock is only a guard against a hang. When it ends the question, this throws `ClockEnded`.
+   * Until the answer is there, a new term and another question throw `SolverBusy`.
    */
-  async solve(statements: readonly BoolTerm[], timeoutMs = 20_000): Promise<Answer> {
+  async solve(statements: readonly BoolTerm[], steps: number): Promise<Answer> {
     const solver = new this.#z3.Solver();
     try {
-      solver.set('timeout', timeoutMs);
-      solver.set('rlimit', timeoutMs * STEPS_PER_MILLISECOND);
+      const milliseconds = Math.ceil(steps / SLOWEST_STEPS_PER_MILLISECOND);
+      solver.set('timeout', milliseconds);
+      solver.set('rlimit', steps);
       solver.add(...statements);
-      const result = await solver.check();
+      const before = this.#stepsSoFar(solver);
+      const result = await this.#turns.ask(() => solver.check());
       if (result === 'unsat') return new Unsatisfiable();
-      if (result === 'unknown') return new Undecided(this.#ending(solver.reasonUnknown()));
+      if (result === 'unknown') {
+        // The solver counts in 32 bits and starts again at 0 after 4,294,967,295. The shift takes the difference in 32 bits too, so it stays right.
+        const used = (this.#stepsSoFar(solver) - before) >>> 0;
+        // The count comes first: a question that took all its steps ends the same way everywhere, whatever the clock did.
+        if (used < steps && solver.reasonUnknown() === 'timeout') throw new ClockEnded(used, steps, milliseconds);
+        return new Undecided(used, steps);
+      }
       const model = solver.model();
       this.#models.push(model);
       return new Satisfiable(model);
@@ -275,14 +329,14 @@ export class Smt {
     }
   }
 
-  /**
-   * Reads the solver's own words. The clock always gives "timeout".
-   * The words for the step limit depend on the part of the solver that was at work: "canceled", "push canceled" or "max. resource limit exceeded".
-   */
-  #ending(reason: string): Ending {
-    if (reason === 'timeout') return 'clock';
-    if (reason.includes('canceled') || reason.includes('resource limit exceeded')) return 'steps';
-    return 'solver';
+  /** The steps that the solver took for every question until now. It keeps one count for all of them. */
+  #stepsSoFar(solver: Solver<'main'>): number {
+    const statistics = solver.statistics();
+    try {
+      return statistics.get('rlimit count');
+    } finally {
+      statistics.release();
+    }
   }
 }
 
@@ -299,5 +353,5 @@ function keepTerms(z3: Z3LowLevel['Z3']): void {
 export async function startSmt(): Promise<Smt> {
   const { Context, Z3 } = await init();
   keepTerms(Z3);
-  return new Smt(Context('main'));
+  return new Smt(Context('main'), new SolverTurns(Z3));
 }
