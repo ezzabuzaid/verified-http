@@ -1,5 +1,6 @@
 import { isLost } from '../check/ending.ts';
-import type { SymbolicRun, SymbolicRunner } from '../check/symbolic-runner.ts';
+import type { FrontEnd } from '../check/front-end.ts';
+import type { SymbolicRun } from '../check/symbolic-run.ts';
 import type { DatabaseSchema } from '../schema/database-schema.ts';
 import { Satisfiable, Undecided } from '../smt/smt.ts';
 import type { BoolTerm, Smt } from '../smt/smt.ts';
@@ -24,12 +25,12 @@ export interface Admissions {
  */
 export class AdmissionCheck {
   readonly #smt: Smt;
-  readonly #runner: SymbolicRunner;
+  readonly #frontEnd: FrontEnd;
   readonly #schema: DatabaseSchema;
 
-  constructor(smt: Smt, runner: SymbolicRunner, schema: DatabaseSchema) {
+  constructor(smt: Smt, frontEnd: FrontEnd, schema: DatabaseSchema) {
     this.#smt = smt;
-    this.#runner = runner;
+    this.#frontEnd = frontEnd;
     this.#schema = schema;
   }
 
@@ -49,7 +50,7 @@ export class AdmissionCheck {
   /** One path that allows the step is enough. Without one, the step is refused only when the solver answered for every path. */
   async #admission(transition: Transition): Promise<'allowed' | 'refused' | 'undecided'> {
     let admission: 'refused' | 'undecided' = 'refused';
-    for await (const run of this.#runner.paths(transition.action.route)) {
+    for await (const run of this.#frontEnd.paths(transition.action.route)) {
       const { ending } = run;
       if (isLost(ending)) return 'allowed';
       if (ending.status !== transition.status) continue;

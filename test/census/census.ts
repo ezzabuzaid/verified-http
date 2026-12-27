@@ -5,7 +5,7 @@ import type { Outcome, OutcomeName } from './judge.ts';
 import type { Kind } from './kinds.ts';
 import { describeSnippet } from './snippet.ts';
 import type { Snippet } from './snippet.ts';
-import { SnippetLoader } from './snippet-loader.ts';
+import type { SnippetLoader } from './snippet-loader.ts';
 
 interface Entry {
   readonly snippet: Snippet;
@@ -45,9 +45,11 @@ export class Census {
   }
 }
 
-/** Runs each snippet with each of its kinds, one after the other: some snippets change globals of the process. */
-export async function takeCensus(snippets: readonly Snippet[]): Promise<Census> {
-  using loader = new SnippetLoader();
+/**
+ * Runs each snippet with each of its kinds, one after the other: some snippets change globals of the process.
+ * @param loader gives the handler that the checker runs, and the plain one
+ */
+export async function takeCensus(snippets: readonly Snippet[], loader: SnippetLoader): Promise<Census> {
   const judge = new Judge(await startSmt(), loader, new Deadline(5_000));
   const entries: Entry[] = [];
   for (const snippet of snippets) {

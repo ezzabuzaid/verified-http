@@ -6,6 +6,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\"",
     "census:accept": "node test/census/accept.ts",
+    "compare": "node test/compare/compare.ts",
     "check": "node src/cli/check.ts"
   },
   "dependencies": {

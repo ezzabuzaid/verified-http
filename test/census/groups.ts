@@ -1,6 +1,7 @@
 import { takeCensus } from './census.ts';
 import type { Census } from './census.ts';
 import type { Snippet } from './snippet.ts';
+import { SnippetLoader } from './snippet-loader.ts';
 import { calls } from './snippets/calls.ts';
 import { operators } from './snippets/operators.ts';
 import { outsideState } from './snippets/outside-state.ts';
@@ -14,18 +15,23 @@ export class Group {
   readonly name: string;
   /** The file in the folder expected/ that has the outcomes of the group. */
   readonly file: string;
-  readonly #snippets: readonly Snippet[];
+  readonly snippets: readonly Snippet[];
   #census: Promise<Census> | undefined;
 
   constructor(name: string, file: string, snippets: readonly Snippet[]) {
     this.name = name;
     this.file = file;
-    this.#snippets = snippets;
+    this.snippets = snippets;
   }
 
   /** The first call measures. A later call gets the same census, because a measurement of all groups takes about a minute. */
   census(): Promise<Census> {
-    return (this.#census ??= takeCensus(this.#snippets));
+    return (this.#census ??= this.#measure());
+  }
+
+  async #measure(): Promise<Census> {
+    using loader = new SnippetLoader();
+    return await takeCensus(this.snippets, loader);
   }
 }
 

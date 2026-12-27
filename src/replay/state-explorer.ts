@@ -1,9 +1,9 @@
 import { executions } from '../check/execution.ts';
+import type { Route } from '../check/front-end.ts';
 import { replayBudget } from '../check/manual-clock.ts';
 import type { ManualClock } from '../check/manual-clock.ts';
 import { Refusal } from '../check/refusal.ts';
 import type { AnyInvariant } from '../check/route-prover.ts';
-import type { Route } from '../check/symbolic-runner.ts';
 import { Deadline } from '../host/deadline.ts';
 import { jsonRequest } from '../host/json-request.ts';
 import { TransactionalHost } from '../host/transactional-host.ts';

@@ -1,50 +1,19 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
-import { METHODS } from 'hono/router';
-import type { RequestTarget } from '../host/transactional-host.ts';
 import { AdmissionCheck } from '../replay/admission-check.ts';
 import { Action, StateExplorer } from '../replay/state-explorer.ts';
 import type { Exploration } from '../replay/state-explorer.ts';
-import type { DatabaseSchema } from '../schema/database-schema.ts';
 import { ClockEnded, startSmt } from '../smt/smt.ts';
 import { SqliteDatabase } from '../store/sqlite-database.ts';
-import { AppLoader } from './app-loader.ts';
+import { AppFile } from './app-file.ts';
 import { InterruptedCheck } from './check-result.ts';
 import type { CheckResult, Finding, RouteResult } from './check-result.ts';
 import { executions } from './execution.ts';
-import { honoApps } from './hono-apps.ts';
+import type { FrontEnd } from './front-end.ts';
 import { replayClock } from './manual-clock.ts';
-import type { AppModule } from './owner.ts';
-import { Rewriter } from './rewriter.ts';
 import { RouteProver } from './route-prover.ts';
-import type { AnyInvariant, RouteReport } from './route-prover.ts';
-import { AppFailed, StrayRejections } from './stray-rejections.ts';
+import type { RouteReport } from './route-prover.ts';
 import { SymbolicRunner } from './symbolic-runner.ts';
-import type { Route } from './symbolic-runner.ts';
 import { Unknown, Violated } from './verdict.ts';
-
-/** What the file of an app exports. */
-interface AppExports {
-  readonly app: RequestTarget & { readonly routes: readonly Route[] };
-  readonly schema: DatabaseSchema;
-  readonly invariants: Readonly<Record<string, AnyInvariant>>;
-}
-
-/**
- * The routes that answer one method, each of them once. Hono lists a route again for each of its handlers.
- * A route of `app.all` becomes one route for each method that Hono or the app names. A handler cannot treat a method without a name in its own way: it would have to read the method, and that is refused.
- */
-function distinctRoutes(entries: readonly Route[]): Route[] {
-  const routes = entries.filter((entry) => !honoApps.isMiddleware(entry));
-  const named = new Set([...METHODS.map((method) => method.toUpperCase()), ...routes.map((route) => route.method)]);
-  named.delete('ALL');
-  const byLabel = new Map<string, Route>();
-  for (const { method, path } of routes) {
-    const answered = method === 'ALL' ? named : [method];
-    for (const each of answered) byLabel.set(`${each} ${path}`, { method: each, path });
-  }
-  return [...byLabel.values()];
-}
 
 /**
  * Every body to try for each route.
@@ -108,22 +77,16 @@ export class AppCheck {
 
   async #result(): Promise<CheckResult> {
     const smt = await startSmt();
-    const url = pathToFileURL(this.#file).href;
-    const module = executions.app(url);
-    using strays = new StrayRejections(module);
-    const { app, schema, invariants } = await this.#load(url, module).finally(() => strays.refuseFailure());
-    if (!honoApps.isDefined(app)) {
-      throw new AppFailed('the export "app" is not an app that defineApp made, so the checker cannot see its errors. Export the app that defineApp(schema) gives, and add any other Hono app to it with app.route()');
-    }
-    const routes = distinctRoutes(app.routes);
+    using file = new AppFile(this.#file);
+    const { app, routes, schema, invariants } = await file.load();
 
     const proveStarted = performance.now();
-    const runner = new SymbolicRunner(smt, app, schema);
-    const prover = new RouteProver(smt, runner, schema, invariants);
+    const frontEnd: FrontEnd = new SymbolicRunner(smt, app, schema);
+    const prover = new RouteProver(smt, frontEnd, schema, invariants);
     const reports: RouteReport[] = [];
     for (const route of routes) reports.push(await prover.prove(route));
     const proveMilliseconds = millisecondsSince(proveStarted);
-    strays.refuseFailure();
+    file.refuseFailure();
 
     const replayStarted = performance.now();
     const explorer = new StateExplorer(app, new SqliteDatabase(schema), invariants, replayClock);
@@ -132,12 +95,12 @@ export class AppCheck {
 
     const modelStarted = performance.now();
     const admitted = everyNth(exploration.transitions, 60);
-    const { allowed, refused, undecided } = await new AdmissionCheck(smt, runner, schema).check(admitted);
+    const { allowed, refused, undecided } = await new AdmissionCheck(smt, frontEnd, schema).check(admitted);
     const model = { allowed, differences: refused, undecided, milliseconds: millisecondsSince(modelStarted) };
 
     // Node.js reports a rejection when the promise jobs are done, so the last ones need one more turn. A module that failed at any time gets no verdict.
     await nextTurn();
-    strays.refuseFailure();
+    file.refuseFailure();
 
     return {
       invariants: Object.keys(invariants),
@@ -148,12 +111,6 @@ export class AppCheck {
       provedButBroken: provedButBroken(reports, exploration),
       model,
     };
-  }
-
-  /** Loads the app in its rewritten form. */
-  #load(url: string, module: AppModule): Promise<AppExports> {
-    new AppLoader(new Rewriter(import.meta.resolve('./operators.ts')), new URL('.', url).href).install();
-    return executions.load(module, () => import(url));
   }
 
   #routeResult(report: RouteReport, exploration: Exploration): RouteResult {

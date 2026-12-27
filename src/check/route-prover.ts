@@ -9,9 +9,10 @@ import { conditionTerm } from '../symbolic/symbolic-boolean.ts';
 import { GaveUp, Unexplained } from './ending.ts';
 import type { MeantEnding } from './ending.ts';
 import { executions } from './execution.ts';
+import type { FrontEnd, Route } from './front-end.ts';
 import type { InputShape } from './input-shape.ts';
 import { Refusal } from './refusal.ts';
-import type { Route, SymbolicRun, SymbolicRunner } from './symbolic-runner.ts';
+import type { SymbolicRun } from './symbolic-run.ts';
 import { Counterexample, Proved, Unknown, Violated } from './verdict.ts';
 import type { Verdict } from './verdict.ts';
 
@@ -53,14 +54,14 @@ interface Premises {
  */
 export class RouteProver {
   readonly #smt: Smt;
-  readonly #runner: SymbolicRunner;
+  readonly #frontEnd: FrontEnd;
   readonly #schema: DatabaseSchema;
   readonly #invariants: Readonly<Record<string, AnyInvariant>>;
   readonly #lemmas: SumLemmas;
 
-  constructor(smt: Smt, runner: SymbolicRunner, schema: DatabaseSchema, invariants: Readonly<Record<string, AnyInvariant>>) {
+  constructor(smt: Smt, frontEnd: FrontEnd, schema: DatabaseSchema, invariants: Readonly<Record<string, AnyInvariant>>) {
     this.#smt = smt;
-    this.#runner = runner;
+    this.#frontEnd = frontEnd;
     this.#schema = schema;
     this.#invariants = invariants;
     this.#lemmas = new SumLemmas(smt);
@@ -75,7 +76,7 @@ export class RouteProver {
     let paths = 0;
     let shape: InputShape | undefined;
     let unexplained: Unexplained | undefined;
-    for await (const run of this.#runner.paths(route)) {
+    for await (const run of this.#frontEnd.paths(route)) {
       paths += 1;
       shape ??= run.request.shape;
       const { ending } = run;
