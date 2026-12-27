@@ -1,7 +1,7 @@
 import { takeCensus } from './census.ts';
 import type { Census } from './census.ts';
+import type { CensusSide } from './census-side.ts';
 import type { Snippet } from './snippet.ts';
-import { SnippetLoader } from './snippet-loader.ts';
 import { calls } from './snippets/calls.ts';
 import { operators } from './snippets/operators.ts';
 import { outsideState } from './snippets/outside-state.ts';
@@ -13,10 +13,10 @@ import { timeAndEnvironment } from './snippets/time-and-environment.ts';
 /** Snippets that are judged and counted together. */
 export class Group {
   readonly name: string;
-  /** The file in the folder expected/ that has the outcomes of the group. */
+  /** The file that has the outcomes of the group, in the folder expected/ of each side. */
   readonly file: string;
   readonly snippets: readonly Snippet[];
-  #census: Promise<Census> | undefined;
+  readonly #censuses = new Map<CensusSide, Promise<Census>>();
 
   constructor(name: string, file: string, snippets: readonly Snippet[]) {
     this.name = name;
@@ -24,13 +24,15 @@ export class Group {
     this.snippets = snippets;
   }
 
-  /** The first call measures. A later call gets the same census, because a measurement of all groups takes about a minute. */
-  census(): Promise<Census> {
-    return (this.#census ??= this.#measure());
+  /** The first call for a side measures. A later call gets the same census, because a measurement of all groups takes about a minute. */
+  census(side: CensusSide): Promise<Census> {
+    const census = this.#censuses.get(side) ?? this.#measure(side);
+    this.#censuses.set(side, census);
+    return census;
   }
 
-  async #measure(): Promise<Census> {
-    using loader = new SnippetLoader();
+  async #measure(side: CensusSide): Promise<Census> {
+    using loader = side.loader();
     return await takeCensus(this.snippets, loader);
   }
 }

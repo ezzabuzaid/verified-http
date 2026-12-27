@@ -6,6 +6,7 @@ import { AppFailed } from '../../src/check/stray-rejections.ts';
 import type { Verdict } from '../../src/check/verdict.ts';
 import { startSmt } from '../../src/smt/smt.ts';
 import { takeCensus } from '../census/census.ts';
+import type { Census } from '../census/census.ts';
 import type { OutcomeName } from '../census/judge.ts';
 import { describeSnippet } from '../census/snippet.ts';
 import type { Snippet } from '../census/snippet.ts';
@@ -68,9 +69,13 @@ export async function labelApp(side: Side, file: string): Promise<AppLabels | Fa
   }
 }
 
-/** Judges each pair of a snippet and a kind of value with the loader of one front end. */
-export async function labelGroup(side: Side, { name, snippets }: SnippetGroup): Promise<GroupLabels> {
-  using loader = side.loader();
-  const { entries } = await takeCensus(snippets, loader);
+/** The outcomes of a census as labels. */
+export function labelCensus(name: string, { entries }: Census): GroupLabels {
   return { kind: 'group', name, labels: entries.map(({ snippet, kind, outcome }) => [`census, ${name}, ${kind.name}: ${describeSnippet(snippet, kind)}`, outcome.name]) };
+}
+
+/** Judges each pair of a snippet and a kind of value with the loader of one front end. */
+export async function labelGroup(side: Pick<Side, 'loader'>, { name, snippets }: SnippetGroup): Promise<GroupLabels> {
+  using loader = side.loader();
+  return labelCensus(name, await takeCensus(snippets, loader));
 }

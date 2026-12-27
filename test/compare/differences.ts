@@ -74,12 +74,25 @@ export class Differences {
     return this.#differences.length === 0 ? 0 : 1;
   }
 
+  /** Where the second lets something pass that the first does not. */
+  get looser(): readonly Difference[] {
+    return this.#inDirection(1);
+  }
+
+  get contradicting(): readonly Difference[] {
+    return this.#inDirection(0);
+  }
+
+  #inDirection(direction: number): readonly Difference[] {
+    return this.#differences.filter((difference) => difference.direction === direction);
+  }
+
   describe(): string {
     const sorts = [
-      { title: 'the second is stricter', direction: -1 },
-      { title: 'the second is looser', direction: 1 },
-      { title: 'the two contradict', direction: 0 },
-    ].map(({ title, direction }) => ({ title, found: this.#differences.filter((difference) => difference.direction === direction) }));
+      { title: 'the second is stricter', found: this.#inDirection(-1) },
+      { title: 'the second is looser', found: this.looser },
+      { title: 'the two contradict', found: this.contradicting },
+    ];
     const listed = sorts.filter(({ found }) => found.length > 0).flatMap(({ title, found }) => [`${title}:`, ...found.map((difference) => `  ${difference.describe()}`)]);
     return [...listed, ...sorts.map(({ title, found }) => `${title}: ${found.length}`), ...this.#totals()].join('\n');
   }

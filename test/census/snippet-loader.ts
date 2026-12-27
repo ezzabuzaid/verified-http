@@ -16,6 +16,14 @@ interface Source {
   readonly source: string;
 }
 
+/**
+ * The file that has the handler of a snippet.
+ * The body is a block of its own, so that a snippet can have a `c` of its own.
+ */
+export function mainFile(kind: Kind, setup: string, body: string): string {
+  return codeFor(kind, `${setup}\nexport default async function handler(v: any, w: any, c: any): Promise<any> {\n{\n${body}\n}\n}\n`);
+}
+
 /** Loads a snippet as a real module, from memory. Each load is a new module with its own state. */
 export class SnippetLoader implements Disposable {
   readonly #rewriter = new Rewriter(import.meta.resolve('../../src/check/operators.ts'));
@@ -52,10 +60,9 @@ export class SnippetLoader implements Disposable {
   async #load(snippet: Snippet, kind: Kind, turn: (code: string, name: string) => Source): Promise<Handler> {
     // No such folder exists. It gives the files of the snippet a place, two folders below this one, for their imports.
     const folder = new URL(`./loaded/${randomUUID()}/`, import.meta.url);
-    // The body is a block of its own, so that a snippet can have a `c` of its own.
-    const main = `${snippet.setup}\nexport default async function handler(v: any, w: any, c: any): Promise<any> {\n{\n${boxResults(snippet.body)}\n}\n}\n`;
-    for (const [name, code] of Object.entries({ ...snippet.files, 'main.ts': main })) {
-      this.#sources.set(new URL(name, folder).href, turn(codeFor(kind, code), name));
+    const files = Object.entries(snippet.files).map(([name, code]) => [name, codeFor(kind, code)] as const);
+    for (const [name, code] of [...files, ['main.ts', mainFile(kind, snippet.setup, boxResults(snippet.body))] as const]) {
+      this.#sources.set(new URL(name, folder).href, turn(code, name));
     }
     const module: { readonly default: Handler } = await import(new URL('main.ts', folder).href);
     return module.default;

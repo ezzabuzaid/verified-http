@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { test } from '@zukhruf/parameterized-test';
 
 const run = promisify(execFile);
 
@@ -28,3 +28,11 @@ test('census: a file with an await on the right of && loads after the rewrite, a
 
   assert.match(stdout, /^0 of 1 constructs are wrong/);
 });
+
+void test.each(['a recursion that the symbolic value never ends', 'a recursion that ends on its first path', 'an await on the right of &&'], (name) =>
+  test(`census of the interpreter: ${name} gets an answer, and is not SILENT`, async () => {
+    const { stdout } = await run(process.execPath, [...judge, name, 'interpreter'], limits);
+
+    assert.match(stdout, /^0 of 1 constructs are wrong/);
+  }),
+);
