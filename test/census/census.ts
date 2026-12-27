@@ -1,7 +1,7 @@
 import { Deadline } from '../../src/host/deadline.ts';
 import { startSmt } from '../../src/smt/smt.ts';
-import { Judge, NotDecided, NotLoaded, Silent } from './judge.ts';
-import type { Outcome } from './judge.ts';
+import { Judge } from './judge.ts';
+import type { Outcome, OutcomeName } from './judge.ts';
 import type { Kind } from './kinds.ts';
 import { describeSnippet } from './snippet.ts';
 import type { Snippet } from './snippet.ts';
@@ -13,23 +13,34 @@ interface Entry {
   readonly outcome: Outcome;
 }
 
+/**
+ * Which outcomes must not exist: SILENT, and those about which nothing is known, because the rewrite broke the code or the solver gave no answer.
+ * The keys are all the outcomes there are.
+ */
+export const isWrong: Readonly<Record<OutcomeName, boolean>> = {
+  FOLLOWED: false,
+  REFUSED: false,
+  SILENT: true,
+  'NOT LOADED': true,
+  'NOT DECIDED': true,
+};
+
 /** What the checker does with each snippet of a group, for each kind of value. */
 export class Census {
-  readonly #entries: readonly Entry[];
+  readonly entries: readonly Entry[];
 
   constructor(entries: readonly Entry[]) {
-    this.#entries = entries;
+    this.entries = entries;
   }
 
-  /** The entries that must not exist: a SILENT one, and those about which nothing is known, because the rewrite broke the code or the solver gave no answer. */
   get wrong(): readonly Entry[] {
-    return this.#entries.filter(({ outcome }) => outcome instanceof Silent || outcome instanceof NotLoaded || outcome instanceof NotDecided);
+    return this.entries.filter(({ outcome }) => isWrong[outcome.name]);
   }
 
   describe(): string {
-    const all = new Set(this.#entries.map((entry) => entry.snippet));
+    const all = new Set(this.entries.map((entry) => entry.snippet));
     const wrong = new Set(this.wrong.map((entry) => entry.snippet));
-    const count = `${wrong.size} of ${all.size} constructs are wrong, in ${this.wrong.length} of ${this.#entries.length} pairs of a construct and a kind of value.`;
+    const count = `${wrong.size} of ${all.size} constructs are wrong, in ${this.wrong.length} of ${this.entries.length} pairs of a construct and a kind of value.`;
     return [count, ...this.wrong.map(({ snippet, kind, outcome }) => `${kind.name}: ${describeSnippet(snippet, kind)}\n    ${outcome.describe()}`)].join('\n');
   }
 }

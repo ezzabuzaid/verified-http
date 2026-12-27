@@ -5,6 +5,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test --test-force-exit \"test/**/*.test.ts\"",
+    "census:accept": "node test/census/accept.ts",
     "check": "node src/cli/check.ts"
   },
   "dependencies": {

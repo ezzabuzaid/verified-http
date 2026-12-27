@@ -15,6 +15,7 @@ import type { Handler, SnippetLoader } from './snippet-loader.ts';
 
 /** The checker gave up with a reason, so a route with this code becomes UNKNOWN. */
 export class Refused {
+  readonly name = 'REFUSED';
   readonly reason: string;
 
   constructor(reason: string) {
@@ -22,19 +23,22 @@ export class Refused {
   }
 
   describe(): string {
-    return `REFUSED: ${this.reason}`;
+    return `${this.name}: ${this.reason}`;
   }
 }
 
 /** Every plain result is possible on some symbolic path. It says so for the inputs that were tried, not for all. */
 export class Followed {
+  readonly name = 'FOLLOWED';
+
   describe(): string {
-    return 'FOLLOWED';
+    return this.name;
   }
 }
 
 /** The checker refused nothing, and a plain result is possible on no symbolic path. */
 export class Silent {
+  readonly name = 'SILENT';
   readonly behaviour: string;
 
   constructor(behaviour: string) {
@@ -42,12 +46,13 @@ export class Silent {
   }
 
   describe(): string {
-    return `SILENT: ${this.behaviour}`;
+    return `${this.name}: ${this.behaviour}`;
   }
 }
 
 /** The solver stopped without an answer to a question of the judge, so nothing is known about the snippet. */
 export class NotDecided {
+  readonly name = 'NOT DECIDED';
   readonly question: string;
 
   constructor(question: string) {
@@ -55,12 +60,13 @@ export class NotDecided {
   }
 
   describe(): string {
-    return `NOT DECIDED: ${this.question}`;
+    return `${this.name}: ${this.question}`;
   }
 }
 
 /** The rewritten code is not a module that JavaScript can load, though the plain code is. */
 export class NotLoaded {
+  readonly name = 'NOT LOADED';
   readonly error: unknown;
 
   constructor(error: unknown) {
@@ -68,11 +74,12 @@ export class NotLoaded {
   }
 
   describe(): string {
-    return `NOT LOADED: ${show(this.error)}`;
+    return `${this.name}: ${show(this.error)}`;
   }
 }
 
 export type Outcome = Refused | Followed | Silent | NotDecided | NotLoaded;
+export type OutcomeName = Outcome['name'];
 
 /** One symbolic path through a snippet: what must be true to take it, what the checker must show about it, and how it ends. */
 interface Path {

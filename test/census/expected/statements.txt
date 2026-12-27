@@ -1,0 +1,121 @@
+# The outcome of each pair of a kind of value and a construct. `npm run census:accept` writes this file.
+SILENT      | integer | switch (v) { case AA: return 'A'; default: return 'other'; }
+SILENT      | decimal | switch (v) { case AA: return 'A'; default: return 'other'; }
+SILENT      | text    | switch (v) { case AA: return 'A'; default: return 'other'; }
+SILENT      | truth   | switch (v) { case AA: return 'A'; default: return 'other'; }
+FOLLOWED    | date    | switch (v) { case AA: return 'A'; default: return 'other'; }
+SILENT      | integer | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
+SILENT      | decimal | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
+SILENT      | text    | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
+SILENT      | truth   | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
+SILENT      | date    | switch (true) { case TEST(v): return 'yes'; default: return 'no'; }
+SILENT      | integer | switch (AA) { case v: return 'same'; default: return 'other'; }
+SILENT      | decimal | switch (AA) { case v: return 'same'; default: return 'other'; }
+SILENT      | text    | switch (AA) { case v: return 'same'; default: return 'other'; }
+SILENT      | truth   | switch (AA) { case v: return 'same'; default: return 'other'; }
+FOLLOWED    | date    | switch (AA) { case v: return 'same'; default: return 'other'; }
+REFUSED     | integer | if (v) return 'yes'; return 'no';
+REFUSED     | decimal | if (v) return 'yes'; return 'no';
+REFUSED     | text    | if (v) return 'yes'; return 'no';
+FOLLOWED    | truth   | if (v) return 'yes'; return 'no';
+REFUSED     | date    | if (v) return 'yes'; return 'no';
+FOLLOWED    | integer | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | decimal | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | text    | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | truth   | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | date    | if (TEST(v)) return 'yes'; return 'no';
+FOLLOWED    | integer | if ([v]) return 'yes'; return 'no';
+FOLLOWED    | decimal | if ([v]) return 'yes'; return 'no';
+FOLLOWED    | text    | if ([v]) return 'yes'; return 'no';
+FOLLOWED    | truth   | if ([v]) return 'yes'; return 'no';
+FOLLOWED    | date    | if ([v]) return 'yes'; return 'no';
+REFUSED     | integer | while (v) { return 'entered'; } return 'skipped';
+REFUSED     | decimal | while (v) { return 'entered'; } return 'skipped';
+REFUSED     | text    | while (v) { return 'entered'; } return 'skipped';
+FOLLOWED    | truth   | while (v) { return 'entered'; } return 'skipped';
+REFUSED     | date    | while (v) { return 'entered'; } return 'skipped';
+FOLLOWED    | integer | while (TEST(v)) { return 'entered'; } return 'skipped';
+FOLLOWED    | decimal | while (TEST(v)) { return 'entered'; } return 'skipped';
+FOLLOWED    | text    | while (TEST(v)) { return 'entered'; } return 'skipped';
+FOLLOWED    | truth   | while (TEST(v)) { return 'entered'; } return 'skipped';
+FOLLOWED    | date    | while (TEST(v)) { return 'entered'; } return 'skipped';
+REFUSED     | integer | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
+REFUSED     | decimal | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
+REFUSED     | text    | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
+FOLLOWED    | truth   | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
+REFUSED     | date    | let n = 0; do { n += 1; if (n === 2) break; } while (v); return n;
+REFUSED     | integer | for (; v;) { return 'entered'; } return 'skipped';
+REFUSED     | decimal | for (; v;) { return 'entered'; } return 'skipped';
+REFUSED     | text    | for (; v;) { return 'entered'; } return 'skipped';
+FOLLOWED    | truth   | for (; v;) { return 'entered'; } return 'skipped';
+REFUSED     | date    | for (; v;) { return 'entered'; } return 'skipped';
+FOLLOWED    | integer | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
+FOLLOWED    | decimal | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
+REFUSED     | text    | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
+REFUSED     | truth   | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
+REFUSED     | date    | for (let i = 0; i < v; i++) { if (i === 3) return 'many'; } return 'few';
+FOLLOWED    | integer | let n = 0; for (const x of v) n += 1; return n;
+FOLLOWED    | decimal | let n = 0; for (const x of v) n += 1; return n;
+SILENT      | text    | let n = 0; for (const x of v) n += 1; return n;
+FOLLOWED    | truth   | let n = 0; for (const x of v) n += 1; return n;
+FOLLOWED    | date    | let n = 0; for (const x of v) n += 1; return n;
+FOLLOWED    | integer | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | decimal | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | text    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | truth   | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | date    | const out: any[] = []; for (const x of [v, w]) out.push(x); return out;
+SILENT      | integer | const out: any[] = []; for (const key in v) out.push(key); return out;
+SILENT      | decimal | const out: any[] = []; for (const key in v) out.push(key); return out;
+SILENT      | text    | const out: any[] = []; for (const key in v) out.push(key); return out;
+SILENT      | truth   | const out: any[] = []; for (const key in v) out.push(key); return out;
+SILENT      | date    | const out: any[] = []; for (const key in v) out.push(key); return out;
+FOLLOWED    | integer | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | decimal | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | text    | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | truth   | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | date    | const out: any[] = []; for (const key in { a: v }) out.push(key); return out;
+FOLLOWED    | integer | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | decimal | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | text    | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | truth   | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | date    | const out: any[] = []; for await (const x of [v, w]) out.push(x); return out;
+FOLLOWED    | integer | throw v;
+FOLLOWED    | decimal | throw v;
+FOLLOWED    | text    | throw v;
+FOLLOWED    | truth   | throw v;
+FOLLOWED    | date    | throw v;
+FOLLOWED    | integer | try { throw v; } catch (error) { return error; }
+FOLLOWED    | decimal | try { throw v; } catch (error) { return error; }
+FOLLOWED    | text    | try { throw v; } catch (error) { return error; }
+FOLLOWED    | truth   | try { throw v; } catch (error) { return error; }
+FOLLOWED    | date    | try { throw v; } catch (error) { return error; }
+REFUSED     | integer | try { return `${v}`; } catch { return 'caught'; }
+REFUSED     | decimal | try { return `${v}`; } catch { return 'caught'; }
+REFUSED     | text    | try { return `${v}`; } catch { return 'caught'; }
+REFUSED     | truth   | try { return `${v}`; } catch { return 'caught'; }
+REFUSED     | date    | try { return `${v}`; } catch { return 'caught'; }
+FOLLOWED    | integer | try { return v.trim(); } catch { return 'caught'; }
+FOLLOWED    | decimal | try { return v.trim(); } catch { return 'caught'; }
+SILENT      | text    | try { return v.trim(); } catch { return 'caught'; }
+FOLLOWED    | truth   | try { return v.trim(); } catch { return 'caught'; }
+FOLLOWED    | date    | try { return v.trim(); } catch { return 'caught'; }
+FOLLOWED    | integer | return v;
+FOLLOWED    | decimal | return v;
+FOLLOWED    | text    | return v;
+FOLLOWED    | truth   | return v;
+FOLLOWED    | date    | return v;
+FOLLOWED    | integer | return await v;
+FOLLOWED    | decimal | return await v;
+FOLLOWED    | text    | return await v;
+FOLLOWED    | truth   | return await v;
+FOLLOWED    | date    | return await v;
+FOLLOWED    | integer | return { v, list: [v], deep: { w } };
+FOLLOWED    | decimal | return { v, list: [v], deep: { w } };
+FOLLOWED    | text    | return { v, list: [v], deep: { w } };
+FOLLOWED    | truth   | return { v, list: [v], deep: { w } };
+FOLLOWED    | date    | return { v, list: [v], deep: { w } };
+FOLLOWED    | integer | const g = (function* () { yield v; yield w; })(); return [...g];
+FOLLOWED    | decimal | const g = (function* () { yield v; yield w; })(); return [...g];
+FOLLOWED    | text    | const g = (function* () { yield v; yield w; })(); return [...g];
+FOLLOWED    | truth   | const g = (function* () { yield v; yield w; })(); return [...g];
+FOLLOWED    | date    | const g = (function* () { yield v; yield w; })(); return [...g];
