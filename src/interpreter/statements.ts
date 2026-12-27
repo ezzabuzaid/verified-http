@@ -5,6 +5,7 @@ import { Thrown } from './completion.ts';
 import type { Completion } from './completion.ts';
 import { evaluate, evaluatePending } from './expressions.ts';
 import { makeFunction } from './functions.ts';
+import { Foreign } from './library.ts';
 import { binary } from './operators.ts';
 import { assigning, declaring, destinationOf } from './patterns.ts';
 import { Pending } from './pending.ts';
@@ -12,7 +13,7 @@ import { elementsOf, namesOf } from './properties.ts';
 import { Rows } from './rows.ts';
 import { Scope } from './scope.ts';
 import { namesIn } from './tree.ts';
-import type { Branch, Catch, Expression, For, ForEach, Line, LoopTarget, Statement, Switch, Try, While } from './tree.ts';
+import type { Branch, Catch, Expression, For, ForEach, LoopTarget, Statement, Switch, Try, While } from './tree.ts';
 import { truth } from './values.ts';
 
 const NORMAL: Completion = { kind: 'normal' };
@@ -22,9 +23,9 @@ function declareAll(statements: readonly Statement[], scope: Scope): void {
   for (const statement of statements) {
     if (statement.kind === 'declaration') {
       const names = statement.variables.flatMap(({ pattern }) => namesIn(pattern));
-      for (const { name } of names) scope.declare(name, statement.isConst);
+      for (const { name, line } of names) scope.declare(name, line, statement.isConst);
     }
-    if (statement.kind === 'function declaration') scope.declare(statement.name);
+    if (statement.kind === 'function declaration') scope.declare(statement.name, statement.line);
   }
   // A function can be called above its declaration.
   for (const statement of statements) if (statement.kind === 'function declaration') scope.initialize(statement.name, makeFunction(statement.function, scope));
@@ -100,7 +101,7 @@ function sourceScope(target: LoopTarget, scope: Scope): Scope {
 
 function scopeOfTurn({ isConst, pattern }: Extract<LoopTarget, { kind: 'declared' }>, scope: Scope): Scope {
   const turn = new Scope(scope);
-  for (const { name } of namesIn(pattern)) turn.declare(name, isConst);
+  for (const { name, line } of namesIn(pattern)) turn.declare(name, line, isConst);
   return turn;
 }
 
@@ -181,7 +182,7 @@ function outcomeOf(work: () => Completion): Outcome {
 function executeCatch({ pattern, body }: Catch, { value }: Thrown, scope: Scope): Completion {
   const caught = new Scope(scope);
   if (pattern) {
-    for (const { name } of namesIn(pattern)) caught.declare(name);
+    for (const { name, line } of namesIn(pattern)) caught.declare(name, line);
     destinationOf(pattern, caught, declaring(caught)).write(value);
   }
   return execute(body, caught);
@@ -208,6 +209,7 @@ function returned(expression: Expression, scope: Scope): unknown {
   if (!(current instanceof AsyncFrame)) return evaluate(expression, scope);
   const value = evaluatePending(expression, scope);
   if (value instanceof Pending) current.return(value);
+  if (value instanceof Foreign) value.assertInModule(expression.line);
   return value;
 }
 

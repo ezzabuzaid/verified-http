@@ -2,7 +2,7 @@ import { evaluate, placeOf } from './expressions.ts';
 import { needsDefault } from './operators.ts';
 import { assertHasProperties, assertNamesAreKnown, elementsOf, entriesOf, makeList, makeObject, propertyName, readProperty } from './properties.ts';
 import type { Scope } from './scope.ts';
-import type { Expression, Line, ListPattern, Member, Name, ObjectPattern, Pattern } from './tree.ts';
+import type { Expression, ListPattern, Member, Name, ObjectPattern, Pattern } from './tree.ts';
 
 /** Where a value goes. */
 export interface Destination {
@@ -54,7 +54,7 @@ function takeProperties<Target>({ properties, rest, line }: ObjectPattern<Target
   }
   if (!rest) return;
   const destination = destinationOf(rest, scope, one);
-  destination.write(makeObject(entriesOf(value, line).filter(([name]) => !taken.has(name))));
+  destination.write(makeObject(entriesOf(value, line).filter(([name]) => !taken.has(name)), line));
 }
 
 function takeElements<Target>({ elements, rest, line }: ListPattern<Target>, value: unknown, scope: Scope, one: DestinationOf<Target>): void {

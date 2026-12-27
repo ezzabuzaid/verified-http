@@ -13,13 +13,19 @@ import type { FunctionExpression, FunctionTree } from './tree.ts';
 /** A function of the app. It is a real function, so JavaScript and the store can call it too. */
 export type AppFunction = (...values: unknown[]) => unknown;
 
-/** Each function of the app, with the code that it runs. */
-const appFunctions = new WeakMap<object, FunctionTree>();
+/** The code of a function, and the scope that it was written in. */
+interface Closure {
+  readonly tree: FunctionTree;
+  readonly scope: Scope;
+}
+
+/** Each function of the app, with what it runs. */
+const appFunctions = new WeakMap<object, Closure>();
 
 function bindParameters({ parameters, rest, line }: FunctionTree, values: readonly unknown[], scope: Scope): void {
   // Every parameter is there from the start, so a default that reads a later one fails as in JavaScript.
   const patterns = [...parameters.map(({ pattern }) => pattern), ...(rest ? [rest] : [])];
-  for (const { name } of patterns.flatMap(namesIn)) scope.declare(name);
+  for (const each of patterns.flatMap(namesIn)) scope.declare(each.name, each.line);
   const variable = declaring(scope);
   for (const [index, { pattern, whenMissing }] of parameters.entries()) destinationOf(pattern, scope, variable).write(orDefault(values[index], whenMissing, scope));
   if (rest) destinationOf(rest, scope, variable).write(makeList(values.slice(parameters.length), line));
@@ -51,7 +57,7 @@ function run(tree: FunctionTree, outer: Scope | undefined, values: readonly unkn
       if (error instanceof Thrown) frame.assertAllOpen(tree.line);
       throw error;
     }
-  });
+  }, tree.line);
 }
 
 /** What the promise of an async function takes: a value, the result of another promise, or an error of the app. An error in a parameter counts too. */
@@ -84,7 +90,7 @@ function call(tree: FunctionTree, outer: Scope, values: readonly unknown[]): unk
 /** The function that a declaration gives. */
 export function makeFunction(tree: FunctionTree, scope: Scope): AppFunction {
   const made: AppFunction = (...values) => call(tree, scope, values);
-  appFunctions.set(made, tree);
+  appFunctions.set(made, { tree, scope });
   return made;
 }
 
@@ -92,7 +98,7 @@ export function makeFunction(tree: FunctionTree, scope: Scope): AppFunction {
 export function makeFunctionOf({ name, function: tree }: FunctionExpression, scope: Scope): AppFunction {
   if (name === undefined) return makeFunction(tree, scope);
   const own = new Scope(scope);
-  own.declare(name, true);
+  own.declare(name, tree.line, true);
   const made = makeFunction(tree, own);
   own.initialize(name, made);
   return made;
@@ -104,7 +110,17 @@ export function isAppFunction(value: unknown): value is AppFunction {
 
 /** The code of a function of the app. Gives nothing for every other value. */
 export function treeOf(value: unknown): FunctionTree | undefined {
-  return typeof value === 'function' ? appFunctions.get(value) : undefined;
+  return typeof value === 'function' ? appFunctions.get(value)?.tree : undefined;
+}
+
+/**
+ * Calls a function of the app as the host calls a handler, and gives its result as the host that awaits it sees it. An error of the app leaves it as `Thrown`.
+ * A handler that is not async has the same result: the host awaits what it gives.
+ */
+export function callHandler(handler: AppFunction, values: readonly unknown[]): unknown {
+  const closure = appFunctions.get(handler);
+  if (!closure) throw new TypeError('the interpreter calls a handler that is no function of the app');
+  return start(closure.tree, closure.scope, values).open();
 }
 
 /** Calls the handler of a file and gives its result, as the host that awaits it sees it. An error of the app leaves it as `Thrown`. */

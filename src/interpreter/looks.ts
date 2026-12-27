@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { contentsOf, holdsRows, isList, isPlainDate, listOutsideOf, outsideOf } from '../check/contents.ts';
 import type { Contents } from '../check/contents.ts';
+import { holdsForeign } from './library.ts';
 
 // A look at the parts of a call that a function of JavaScript reads. A look only reads, and it runs no code of the app.
 
@@ -25,7 +26,7 @@ export function isIterator(value: unknown): value is IterableIterator<unknown> {
 }
 
 /** The parts of a list, a map, a set or an object, whose values are its own. */
-function partsOf(object: object): readonly unknown[] {
+export function partsOf(object: object): readonly unknown[] {
   if (types.isMap(object)) return [...Map.prototype.entries.call(object)].flat();
   if (types.isSet(object)) return [...Set.prototype.values.call(object)];
   return Reflect.ownKeys(object).map((key) => Reflect.getOwnPropertyDescriptor(object, key)?.value);
@@ -106,8 +107,11 @@ export function places(start: number, end: number): Look {
   return (_receiver, values) => plainObstacle(values.slice(start, end));
 }
 
-/** The rows of a table must not stand where the function takes a list apart. */
-export const noRows: Look = (receiver, values) => (holdsRows([receiver, ...values]) ? 'unknown value' : undefined);
+/** The rows of a table, or a value of a library, must not stand where the function takes a list apart. */
+export const noRows: Look = (receiver, values) => {
+  if (holdsForeign([receiver, ...values])) return 'unreadable';
+  return holdsRows([receiver, ...values]) ? 'unknown value' : undefined;
+};
 
 /** The function goes through the lists inside its receiver. */
 export const lightReceiver: Look = (receiver) => (isTooLarge(receiver) ? 'too large' : undefined);

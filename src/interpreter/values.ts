@@ -7,6 +7,7 @@ import { SymbolicDate } from '../symbolic/symbolic-date.ts';
 import { SymbolicFloat } from '../symbolic/symbolic-float.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
 import { SymbolicString } from '../symbolic/symbolic-string.ts';
+import { Foreign } from './library.ts';
 import type { Line } from './tree.ts';
 
 // A value of the app is a plain JavaScript value, a real list or object, or an unknown value: one of the `Symbolic` classes.
@@ -65,8 +66,9 @@ export function kindOf(value: unknown): string {
   return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
 }
 
-/** The app uses a value here. Code that belongs to no open run may not use an unknown one. */
-export function use(value: unknown): void {
+/** The app computes with a value here. Code that belongs to no open run may not use an unknown one, and nobody may use a value from outside the app. */
+export function use(value: unknown, line: Line): void {
+  if (value instanceof Foreign) value.refuseUse(line);
   if (asSymbolic(value)) executions.useValue();
 }
 
@@ -97,7 +99,7 @@ export function asCondition(value: unknown): SymbolicBoolean {
  * The opposite of a statement about every row is not the opposite statement, so nothing can decide it.
  */
 export function truth(value: unknown, line: Line): boolean {
-  use(value);
+  use(value, line);
   const condition = conditionOf(value);
   if (typeof condition === 'boolean') return condition;
   if (condition === undefined || condition.oneWay) return refuse(`the interpreter has no model for a condition on ${kindOf(value)}${line.describe()}`);

@@ -5,6 +5,7 @@ import { SymbolicBoolean } from '../symbolic/symbolic-boolean.ts';
 import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { isAppFunction, makeFunctionOf } from './functions.ts';
+import { Foreign, outsideGlobal } from './library.ts';
 import { callValue, construct, globalOf, methodOf } from './natives.ts';
 import type { Method } from './natives.ts';
 import { binary, binaryModel, isMissing, joined, unary, unaryModel } from './operators.ts';
@@ -50,7 +51,7 @@ function readName(name: Name, scope: Scope): unknown {
   if (name.name === 'undefined') return undefined;
   if (isPromiseClass(name, scope)) return refuse(`the interpreter does not follow "Promise" as a value${name.line.describe()}`);
   const global = globalOf(name.name);
-  return global ? global.value : unknownName(name);
+  return global ? global.value : (outsideGlobal(name.name) ?? unknownName(name));
 }
 
 /** A value that is known to be there, `undefined` too. */
@@ -63,6 +64,12 @@ interface Foreseen {
  * when it would take a decision, throw, be refused, change something, or add something that a proof must show.
  */
 function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
+  const foreseen = foreseeAny(expression, scope);
+  // The evaluation refuses it.
+  return foreseen?.value instanceof Foreign ? undefined : foreseen;
+}
+
+function foreseeAny(expression: Expression, scope: Scope): Foreseen | undefined {
   switch (expression.kind) {
     case 'literal':
       return { value: expression.value };
@@ -319,9 +326,11 @@ function awaitAll(list: Expression, scope: Scope, line: Line): unknown {
 /**
  * The value of an expression. Its parts run from left to right, as in JavaScript.
  * It is never a promise, and no list with one in it: whoever may get one asks `evaluatePending`.
+ * In a request it is no value from outside the app either, whatever the code wants to do with it.
  */
 export function evaluate(expression: Expression, scope: Scope): unknown {
   const value = evaluatePending(expression, scope);
+  if (value instanceof Foreign) value.assertInModule(expression.line);
   // Only a call of this function can have left a promise in the value, and then the promise is still closed.
   if (calls.current?.hasClosed && holdsPending(value)) {
     refuse(`the interpreter follows a promise only in "await", in the "return" of an async function and in "await Promise.all(list)"${expression.line.describe()}`);
@@ -351,7 +360,7 @@ export function evaluatePending(expression: Expression, scope: Scope): unknown {
     case 'list':
       return makeList(valuesOf(expression.elements, scope), expression.line);
     case 'object':
-      return makeObject(entriesIn(expression.parts, scope));
+      return makeObject(entriesIn(expression.parts, scope), expression.line);
     case 'member':
       return readProperty(evaluateObject(expression, scope), evaluate(expression.name, scope), expression.line);
     case 'call':

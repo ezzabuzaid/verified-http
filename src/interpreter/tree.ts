@@ -380,3 +380,59 @@ export interface FunctionTree extends Located {
   readonly rest: Pattern<Name> | undefined;
   readonly body: Block;
 }
+
+/** Another file or a library that a file needs, as it stands behind `from`. */
+export interface Request extends Located {
+  readonly specifier: string;
+}
+
+/** `import { imported as local } from 'specifier'`, or `import local from 'specifier'` for the export `default`. */
+interface NamedImport extends Request {
+  readonly kind: 'name';
+  readonly local: string;
+  readonly imported: string;
+}
+
+/** `import * as local from 'specifier'`. */
+interface NamespaceImport extends Request {
+  readonly kind: 'namespace';
+  readonly local: string;
+}
+
+export type Import = NamedImport | NamespaceImport;
+
+/** `export { local as exported }`, `export const exported = …`, or `export default …`, whose variable has the name `default`, as no other one can. */
+interface LocalExport extends Located {
+  readonly kind: 'local';
+  readonly exported: string;
+  readonly local: string;
+}
+
+/** `export { imported as exported } from 'specifier'`. */
+interface ForwardedExport extends Request {
+  readonly kind: 'forwarded';
+  readonly exported: string;
+  readonly imported: string;
+}
+
+/** `export * as exported from 'specifier'`. */
+interface NamespaceExport extends Request {
+  readonly kind: 'namespace';
+  readonly exported: string;
+}
+
+/** `export * from 'specifier'`: every name but `default`. */
+interface AllExport extends Request {
+  readonly kind: 'all';
+}
+
+export type Export = LocalExport | ForwardedExport | NamespaceExport | AllExport;
+
+/** One file of an app. */
+export interface ModuleTree extends Located {
+  /** In the order of the file. An import of no names, or of types alone inside its braces, is here too, because JavaScript runs that file. */
+  readonly requests: readonly Request[];
+  readonly imports: readonly Import[];
+  readonly exports: readonly Export[];
+  readonly statements: readonly Statement[];
+}

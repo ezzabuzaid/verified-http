@@ -167,8 +167,8 @@ function refuseOn(operator: BinaryOperator | UnaryOperator | '??' | '?.', value:
 
 /** The value of `left operator right`, or a refusal with the operator, both kinds and the line. */
 export function binary(operator: BinaryOperator, left: unknown, right: unknown, line: Line): unknown {
-  use(left);
-  use(right);
+  use(left, line);
+  use(right, line);
   const model = binaryModel(operator, left, right);
   if (model) return model.compute();
   const over = [left, right].find(isOver);
@@ -178,7 +178,7 @@ export function binary(operator: BinaryOperator, left: unknown, right: unknown, 
 
 /** The value of `operator value`, or a refusal with the operator, the kind and the line. */
 export function unary(operator: UnaryOperator, value: unknown, line: Line): unknown {
-  use(value);
+  use(value, line);
   const model = unaryModel(operator, value);
   return model ? model.compute() : refuseOn(operator, value, line);
 }
@@ -188,7 +188,7 @@ export function unary(operator: UnaryOperator, value: unknown, line: Line): unkn
  * A field that a request may leave out has an unknown value too, so an unknown value has no model here.
  */
 export function isMissing(value: unknown, line: Line, operator: '??' | '?.' = '??'): boolean {
-  use(value);
+  use(value, line);
   if (asSymbolic(value)) return refuseOn(operator, value, line);
   return value === undefined || value === null;
 }
@@ -205,7 +205,7 @@ export function sameValue(left: unknown, right: unknown): Condition | undefined 
 
 /** Whether a default takes the place of a value: `{ a = 1 }` or `(a = 1) => …`. JavaScript uses it for `undefined` only, and an unknown value can be a field that a request left out. */
 export function needsDefault(value: unknown, line: Line): boolean {
-  use(value);
+  use(value, line);
   if (asSymbolic(value)) return refuse(`the interpreter does not know whether ${kindOf(value)} is there, so it cannot use a default${line.describe()}`);
   return value === undefined;
 }

@@ -27,7 +27,7 @@ REFUSED     | integer | const pattern = /a/g; … return pattern.test('aaaa');
 REFUSED     | integer | [other.ts: export let count = 0; export const bump = () => { count += 1; };] … import { bump, count } from './other.ts'; … bump(); return count;
 REFUSED     | integer | (Array.prototype as any).census = ((Array.prototype as any).census ?? 0) + 1; const n = (Array.prototype as any).census; return n;
 REFUSED     | integer | globalThis.census = 1; return globalThis.census;
-REFUSED     | integer | const LIMIT = 10; … return LIMIT > 5;
+FOLLOWED    | integer | const LIMIT = 10; … return LIMIT > 5;
 REFUSED     | integer | const started = Date.now(); … return started;
 REFUSED     | integer | const id = crypto.randomUUID(); … return id;
 REFUSED     | integer | return (function (this: any) { return this; }).call(v);

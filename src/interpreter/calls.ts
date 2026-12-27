@@ -3,6 +3,8 @@ import { executions, refuse } from '../check/execution.ts';
 import { ages } from './ages.ts';
 import type { Moment } from './ages.ts';
 import { Thrown } from './completion.ts';
+import { moduleState } from './module-state.ts';
+import type { StateItem } from './module-state.ts';
 import { Pending } from './pending.ts';
 import type { Result } from './pending.ts';
 import { ConditionFrame, TurnFrame } from './row-frames.ts';
@@ -100,19 +102,23 @@ class Calls {
   /** The calls and the turns that the invariant which runs now may still take. */
   #stepsLeft = 0;
 
-  run(frame: Frame, work: () => unknown): unknown {
+  /** @param line where the code of the function stands */
+  run(frame: Frame, work: () => unknown, line: Line): unknown {
     const execution = executions.current();
+    const { steps } = moduleState;
     const isOutermost = this.#frames.length === 0;
     if (isOutermost) this.#stepsLeft = MOST_STEPS;
-    if (execution) execution.enter();
+    if (steps) steps.countCall(line);
+    else if (execution) execution.enter();
     else if (!isOutermost && !this.#countForInvariant()) refuse('code that belongs to no run of a handler calls a function of the app, and nothing counts its calls');
-    if (this.#frames.length === DEEPEST_CALL) refuse(`the app called its functions more than ${DEEPEST_CALL} deep, as an endless recursion does`);
+    // A reason about a module is about the whole app, so it has a line. The reason about a run belongs to its route.
+    if (this.#frames.length === DEEPEST_CALL) refuse(`the app called its functions more than ${DEEPEST_CALL} deep, as an endless recursion does${steps ? line.describe() : ''}`);
     this.#frames.push(frame);
     try {
       return work();
     } catch (error) {
       // One call can need more room than the measured ones, such as an expression inside hundreds of others. The outermost call has room again.
-      if (isOutermost && isFullStack(error)) return refuse('the code of the app is nested too deep for the interpreter');
+      if (isOutermost && isFullStack(error)) return refuse(`the code of the app is nested too deep for the interpreter${steps ? line.describe() : ''}`);
       throw error;
     } finally {
       this.#frames.pop();
@@ -134,7 +140,9 @@ class Calls {
   /** One turn of a loop begins. A loop that takes too many ends the run with the limit as its reason. */
   countTurn(line: Line): void {
     const execution = executions.current();
-    if (execution) execution.tick();
+    const { steps } = moduleState;
+    if (steps) steps.countTurn(line);
+    else if (execution) execution.tick();
     else if (!this.#countForInvariant()) refuse(`code that belongs to no run of a handler runs a loop, and nothing counts its turns${line.describe()}`);
   }
 
@@ -199,10 +207,12 @@ class Calls {
 
   /**
    * The app changes a variable, a list or an object. It is refused when code that JavaScript runs beside this code can see the change too early or too late,
-   * and when the code that changes it runs once for all rows and did not make it.
+   * and when the code that changes it runs once for all rows and did not make it. A request may change nothing that a module made.
    * @param what what changes, as a reason names it
+   * @param state what is known of it when a module made it
    */
-  change(madeAt: Moment, what: string, line: Line): void {
+  change(madeAt: Moment, what: string, line: Line, state: StateItem | undefined): void {
+    if (state) moduleState.change(state, line);
     for (const frame of this.#rowFrames.toReversed()) frame.change(madeAt, what, line);
     for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.change(madeAt, what, line);
     if (this.#frames.some((frame) => frame.isReadLater(madeAt))) refuse(`while a promise is not awaited yet, the code changes ${what}, which is older than the promise${line.describe()}`);

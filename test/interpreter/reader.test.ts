@@ -245,7 +245,7 @@ void test('reader: the types of an app change nothing about its tree', () => {
   assert.deepEqual(readHandler(handlerOf(typed), 'orders.ts'), readHandler(handlerOf(plain), 'orders.ts'));
 });
 
-void test('interpreter: only the reader imports typescript, and no file runs text as code', async () => {
+void test('interpreter: only the reader imports typescript, only modules.ts loads a library, and no file runs text as code', async () => {
   const folder = join(import.meta.dirname, '../../src/interpreter');
   const files = await Array.fromAsync(glob('**/*.ts', { cwd: folder }));
   const found: string[] = [];
@@ -262,5 +262,5 @@ void test('interpreter: only the reader imports typescript, and no file runs tex
     visit(source);
   }
 
-  assert.deepEqual(found, ['reader.ts imports typescript']);
+  assert.deepEqual(found.toSorted(), ['modules.ts imports at run time', 'reader.ts imports typescript']);
 });

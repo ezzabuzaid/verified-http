@@ -61,11 +61,11 @@ export class Rows {
   readonly #maps: readonly AppFunction[];
   #isRead = false;
 
-  constructor(sweep: RowSweep, filters: readonly RowCondition[] = [], maps: readonly AppFunction[] = []) {
+  constructor(sweep: RowSweep, line: Line, filters: readonly RowCondition[] = [], maps: readonly AppFunction[] = []) {
     this.#sweep = sweep;
     this.#filters = filters;
     this.#maps = maps;
-    ages.made(this);
+    ages.made(this, line);
   }
 
   /** `for (const row of rows)`: the one row that stands for all, once for each path through the body. */
@@ -94,12 +94,12 @@ export class Rows {
         this.#assertUnmapped(name, line);
         const filter = filterOf(callback, 'filter()', line);
         this.#take(line);
-        return new Rows(this.#sweep, [...this.#filters, filter]);
+        return new Rows(this.#sweep, line, [...this.#filters, filter]);
       }
       case 'map':
         codeOf(callback, 'map()', line);
         this.#take(line);
-        return new Rows(this.#sweep, this.#filters, [...this.#maps, callback as AppFunction]);
+        return new Rows(this.#sweep, line, this.#filters, [...this.#maps, callback as AppFunction]);
       default:
         return refuse(`the interpreter does not follow "${name}" of the rows of where(), because it does not know how many there are and in which order${line.describe()}`);
     }
@@ -123,7 +123,7 @@ export class Rows {
   /** Whoever reads an iterator changes it for everybody after. How far `some()` read it is not known, so nobody reads it again. */
   #take(line: Line): void {
     if (this.#isRead) refuse(`the rows of where() are read a second time, and a real request finds none left then: call where() again${line.describe()}`);
-    calls.change(ages.of(this), 'the rows of where() by reading them', line);
+    calls.change(ages.of(this), 'the rows of where() by reading them', line, undefined);
     this.#isRead = true;
   }
 }

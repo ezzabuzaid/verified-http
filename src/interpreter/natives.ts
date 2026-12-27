@@ -13,14 +13,16 @@ import { isFullStack } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
+import { Foreign } from './library.ts';
 import { isIterator, list, LONGEST_LIST, MOST_PARTS, plainCall } from './looks.ts';
 import type { Obstacle } from './looks.ts';
+import { moduleState } from './module-state.ts';
 import { nativeTable } from './native-table.ts';
 import type { CallbackFunction, ModelledFunction, NativeFunction, Reading, RunFunction } from './native-table.ts';
 import { binary, joined, sameValue, unary, unaryModel } from './operators.ts';
 import { outsideValues } from './outside-values.ts';
 import { holdsPending, Pending } from './pending.ts';
-import { changeObject, elementsOf, inheritedMethod } from './properties.ts';
+import { changeModuleObject, changeObject, elementsOf, inheritedMethod, propertyName } from './properties.ts';
 import { isTable, storeMethod } from './tables.ts';
 import type { Line } from './tree.ts';
 import { conditionOf, isPrimitive, kindOf, truth, use } from './values.ts';
@@ -47,10 +49,10 @@ type Model = (receiver: unknown, values: readonly unknown[], line: Line) => Give
 const isElement: Model = (receiver, [value, ...rest], line) => {
   // The second argument of `includes` is the place where the search starts.
   if (rest.length > 0) return undefined;
-  use(value);
+  use(value, line);
   let found: Condition = false;
   for (const element of elementsOf(receiver, line)) {
-    use(element);
+    use(element, line);
     const same = sameValue(element, value);
     if (same === undefined) return undefined;
     const either: Condition | undefined = eitherOf(found, same);
@@ -66,18 +68,18 @@ function eitherOf(left: Condition, right: Condition): Condition | undefined {
 
 /** The functions of the table that have a meaning for a value that is not known. */
 const MODELS: ReadonlyMap<string, Model> = new Map<string, Model>([
-  ['Boolean', (_receiver, [value]) => {
-    use(value);
+  ['Boolean', (_receiver, [value], line) => {
+    use(value, line);
     const condition = conditionOf(value);
     return condition === undefined ? undefined : { value: condition };
   }],
-  ['Number', (_receiver, [value]) => {
-    use(value);
+  ['Number', (_receiver, [value], line) => {
+    use(value, line);
     const model = asSymbolic(value) && unaryModel('+', value);
     return model && { value: model.compute() };
   }],
-  ['String', (_receiver, [value]) => {
-    use(value);
+  ['String', (_receiver, [value], line) => {
+    use(value, line);
     return value instanceof SymbolicString ? { value } : undefined;
   }],
   // An unknown decimal number can be -0, whose absolute value is 0, and no comparison sees the difference.
@@ -101,10 +103,11 @@ export type Method = (values: readonly unknown[], line: Line) => unknown;
 
 /** The method of JavaScript that `object[name](…)` calls, when the interpreter has a meaning for it. */
 export function methodOf(object: unknown, name: unknown): Method | undefined {
+  if (object instanceof Foreign) return (values, line) => object.callMethod(propertyName(name, line), values, line);
   const own = unknownMethod(object, name);
   if (own) {
-    return () => {
-      use(object);
+    return (_values, line) => {
+      use(object, line);
       return own();
     };
   }
@@ -122,17 +125,22 @@ export function globalOf(name: string): Given | undefined {
  * @param receiver what stands in front of the function in the call
  */
 export function callValue(called: unknown, receiver: unknown, values: readonly unknown[], line: Line): Given | undefined {
+  // A function of a library that stands in an object of the app would get that object as its `this`.
+  if (called instanceof Foreign) return receiver === undefined ? { value: called.call(undefined, values, line) } : called.refuseUse(line);
   const native = nativeTable.called(called);
   return native && { value: callNative(native, receiver, values, line) };
 }
 
 /** `new called(…)`. Gives nothing for a class that is not in the table. */
 export function construct(called: unknown, values: readonly unknown[], line: Line): Given | undefined {
+  if (called instanceof Foreign) return { value: called.construct(values, line) };
   const native = nativeTable.constructed(called);
   return native && { value: callNative(native, undefined, values, line, true) };
 }
 
 function callNative(native: NativeFunction, receiver: unknown, values: readonly unknown[], line: Line, isNew = false): unknown {
+  // The call can be refused for another reason, and it is a write to the object of a module all the same.
+  if (native.kind !== 'modelled' && native.changes) changeModuleObject(targetOf(native, receiver, values), line);
   if (values.some(isTable)) return refuse(`the interpreter does not give a table to ${native.name}${line.describe()}`);
   switch (native.kind) {
     case 'modelled':
@@ -162,9 +170,14 @@ class FromCallback {
   }
 }
 
+/** What a function changes, when it changes something. */
+function targetOf({ changes }: RunFunction | CallbackFunction, receiver: unknown, values: readonly unknown[]): unknown {
+  return changes === 'its first argument' ? values[0] : receiver;
+}
+
 /** JavaScript runs the function. An error that it throws is an error of the app. */
 function run(native: RunFunction | CallbackFunction, receiver: unknown, values: readonly unknown[], line: Line, isNew = false): unknown {
-  const target = native.changes === 'its first argument' ? values[0] : receiver;
+  const target = targetOf(native, receiver, values);
   if (native.changes) changeObject(Object(target), line);
   // `Array.from` goes through an iterator, and whoever takes the next step sees that.
   for (const value of values) if (isIterator(value)) changeObject(value, line);
@@ -172,7 +185,8 @@ function run(native: RunFunction | CallbackFunction, receiver: unknown, values: 
   assertFits(result, native, line);
   if (native.changes) assertFits(target, native, line);
   if (native.makes) {
-    ages.made(result);
+    ages.made(result, line);
+    moduleState.madeInside(result, line, (value) => nativeTable.holder(value) !== undefined);
     // A `throw` of an error that the app made is the intent of the app.
     appErrors.made(result);
   }
@@ -221,14 +235,14 @@ function makeDate(values: readonly unknown[], line: Line): unknown {
   const [value, ...rest] = values;
   if (values.length === 0) return outsideValues.today(line);
   if (rest.length > 0) return refuse(`the interpreter does not make a date of a year and a month, which are in the time zone of the machine${line.describe()}`);
-  use(value);
+  use(value, line);
   // Nothing can change an unknown date or ask whether two are the same object, so the date stands for its copy too.
   if (value instanceof SymbolicDate) return value;
   if (value instanceof SymbolicInteger) return outsideValues.dateOf(value, line);
   if (typeof value === 'string' && !TEXT_WITH_ZONE.test(value)) return refuse(`the interpreter does not make a date of a text without a time zone${line.describe()}`);
   if (!isPrimitive(value) && !isPlainDate(value)) return refuse(`the interpreter does not make a date of ${kindOf(value)}${line.describe()}`);
   const date: unknown = Reflect.construct(Date, [value]);
-  ages.made(date);
+  ages.made(date, line);
   return date;
 }
 
@@ -240,6 +254,8 @@ function readResult(result: unknown, reads: Reading, name: string, line: Line): 
     case 'an order':
       return orderOf(result, name, line);
     case 'a list':
+      // A list of a library is a list for JavaScript, and an object of the checker here.
+      if (result instanceof Foreign) return result.refuseUse(line);
       // The rows of `where()` are a list in a real request, and an object of the checker here.
       return holdsRows(result) ? refuse(`${name} takes the rows of a table apart, and their number is not known${line.describe()}`) : result;
     case 'nothing':

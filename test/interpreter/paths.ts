@@ -30,15 +30,20 @@ function endingOf(run: () => unknown): string {
   }
 }
 
-/** Interprets the body of a handler that gets `v` and `w`, once for each path. A refusal ends only its own path here, so a test sees the others too. */
-export function pathsOf(smt: Smt, body: string, v: unknown, w?: unknown): Path[] {
-  const handler = readHandler(`export default async function handler(v: any, w: any) {\n${body}\n}`, 'orders.ts');
-  const paths: Path[] = [];
+/** Follows a call of a handler, once for each path. A refusal ends only its own path here, so a test sees the others too. */
+export function followPaths(smt: Smt, call: () => unknown): { readonly path: Path; readonly execution: Execution }[] {
+  const paths: { path: Path; execution: Execution }[] = [];
   for (let decisions: Decisions | undefined = new Decisions(); decisions; ) {
     const execution: Execution = new Execution(smt, decisions, smt.int('now'));
-    const ending = executions.run(execution, () => endingOf(() => callFunction(handler, [v, w])));
-    paths.push({ conditions: execution.path.map(String), obligations: execution.obligations.map((each) => each.description), ending });
+    const ending = executions.run(execution, () => endingOf(call));
+    paths.push({ path: { conditions: execution.path.map(String), obligations: execution.obligations.map((each) => each.description), ending }, execution });
     decisions = execution.nextDecisions();
   }
   return paths;
+}
+
+/** Interprets the body of a handler that gets `v` and `w`, once for each path. */
+export function pathsOf(smt: Smt, body: string, v: unknown, w?: unknown): Path[] {
+  const handler = readHandler(`export default async function handler(v: any, w: any) {\n${body}\n}`, 'orders.ts');
+  return followPaths(smt, () => callFunction(handler, [v, w])).map(({ path }) => path);
 }

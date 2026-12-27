@@ -1,4 +1,6 @@
 import { ownObjects } from '../check/own-objects.ts';
+import { moduleState } from './module-state.ts';
+import type { Line } from './tree.ts';
 
 /** When something was made or started. The later one of two has the higher number. */
 export type Moment = number;
@@ -15,9 +17,11 @@ class Ages {
   }
 
   /** The running code made this list or object now. */
-  made(value: unknown): void {
+  made(value: unknown, line: Line): void {
     ownObjects.add(value);
-    if (typeof value === 'object' && value !== null) this.#objects.set(value, this.next());
+    if (typeof value !== 'object' || value === null) return;
+    this.#objects.set(value, this.next());
+    moduleState.made(value, line);
   }
 
   /** When an object was made. One that nobody told of counts as older than everything, so a mistake here only refuses too much. */

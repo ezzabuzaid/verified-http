@@ -5,8 +5,8 @@ import { readParts } from './parts.ts';
 import type { Parts, Syntax } from './parts.ts';
 import { Line, namesIn } from './tree.ts';
 import type {
-  ArithmeticOperator, BinaryOperator, Block, Branch, Catch, Declaration, Expression, FunctionTree, ListPattern, Literal, LogicalOperator, LoopTarget, Member, Name, ObjectPattern,
-  Pattern, PatternPart, Property, PropertyPattern, Spread, Statement, SwitchClause, UnaryOperator, Update, Variable,
+  ArithmeticOperator, BinaryOperator, Block, Branch, Catch, Declaration, Export, Expression, FunctionDeclaration, FunctionTree, Import, ListPattern, Literal, LogicalOperator, LoopTarget,
+  Member, ModuleTree, Name, ObjectPattern, Pattern, PatternPart, Property, PropertyPattern, Request, Spread, Statement, SwitchClause, UnaryOperator, Update, Variable,
 } from './tree.ts';
 
 const K = ts.SyntaxKind;
@@ -63,9 +63,18 @@ const UPDATES: ReadonlyMap<ts.SyntaxKind, Update['operator']> = new Map<ts.Synta
   [K.MinusMinusToken, '-'],
 ]);
 
-/** Flags that say only which grammar the parser was in when it met the node. */
+/** Types that stand as a statement of their own. Node.js takes them away before the code runs. */
+function isType(statement: ts.Statement): statement is ts.InterfaceDeclaration | ts.TypeAliasDeclaration {
+  // An interface can be the default export, and then the file has no default that an import could find.
+  return (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) && !statement.modifiers?.some(({ kind }) => kind === K.DefaultKeyword);
+}
+
+/** The variable behind `export default …`. No variable of an app can have this name. */
+const DEFAULT = 'default';
+
+/** Flags that say only which grammar the parser was in when it met the node: that of JavaScript for a `.js` file. */
 const GRAMMAR_FLAGS =
-  ts.NodeFlags.DisallowInContext | ts.NodeFlags.YieldContext | ts.NodeFlags.DecoratorContext | ts.NodeFlags.AwaitContext | ts.NodeFlags.DisallowConditionalTypesContext;
+  ts.NodeFlags.JavaScriptFile | ts.NodeFlags.DisallowInContext | ts.NodeFlags.YieldContext | ts.NodeFlags.DecoratorContext | ts.NodeFlags.AwaitContext | ts.NodeFlags.DisallowConditionalTypesContext;
 
 /** One parsed file of an app. */
 export class ParsedFile implements Syntax<ts.Node> {
@@ -420,20 +429,166 @@ class Reader {
       });
     }
     if (ts.isEmptyStatement(statement)) return this.#parts(statement, () => ({ kind: 'empty', line }));
-    if (ts.isFunctionDeclaration(statement)) {
-      return this.#parts(statement, (parts) => {
-        const isAsync = this.#isAsync(parts.take('modifiers'), statement);
-        parts.take('typeParameters');
-        parts.take('type');
-        const name = parts.take('name') ?? this.#unknown(statement);
-        return { kind: 'function declaration', name: this.#text(name), function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), statement), line };
-      });
-    }
+    if (ts.isFunctionDeclaration(statement)) return this.#parts(statement, (parts) => this.#functionDeclaration(statement, parts, parts.take('modifiers'), undefined));
+    if (isType(statement)) return { kind: 'empty', line };
+    if (ts.isEnumDeclaration(statement)) return refuse(`the interpreter does not read EnumDeclaration${line.describe()}. Use a union of literals, or an object with "as const"`);
     return this.#unknown(statement);
+  }
+
+  /**
+   * @param modifiers the words in front of the function, without those that export it
+   * @param withoutName the name of the variable for a function that has no name of its own
+   */
+  #functionDeclaration(statement: ts.FunctionDeclaration, parts: Parts<ts.FunctionDeclaration>, modifiers: readonly ts.ModifierLike[] | undefined, withoutName: string | undefined): FunctionDeclaration {
+    const isAsync = this.#isAsync(modifiers, statement);
+    parts.take('typeParameters');
+    parts.take('type');
+    const own = parts.take('name');
+    const name = own ? this.#text(own) : (withoutName ?? this.#unknown(statement));
+    return { kind: 'function declaration', name, function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), statement), line: this.#file.lineOf(statement) };
+  }
+
+  /** A whole file of an app: what it imports and exports, and its code. */
+  module(): ModuleTree {
+    const requests: Request[] = [];
+    const imports: Import[] = [];
+    const exports: Export[] = [];
+    const statements: Statement[] = [];
+    for (const statement of this.#file.statements) {
+      if (ts.isImportDeclaration(statement)) {
+        // Node.js takes an import of types alone away, and no file is read for it.
+        if (!statement.importClause?.isTypeOnly) this.#import(statement, requests, imports);
+      } else if (ts.isExportDeclaration(statement)) {
+        if (!statement.isTypeOnly) this.#export(statement, requests, exports);
+      } else if (ts.isExportAssignment(statement)) {
+        statements.push(this.#exportedValue(statement));
+        exports.push({ kind: 'local', exported: DEFAULT, local: DEFAULT, line: this.#file.lineOf(statement) });
+      } else if (ts.isVariableStatement(statement) || ts.isFunctionDeclaration(statement)) {
+        statements.push(this.#declarationOfFile(statement, exports));
+      } else {
+        statements.push(this.#statement(statement));
+      }
+    }
+    this.#assertDeclaredOnce([...imports.map(({ local, line }): Name => ({ kind: 'name', name: local, line })), ...statements.flatMap((each) => this.#declaredBy(each))]);
+    this.#assertExportedOnce(exports);
+    return { requests, imports, exports, statements, line: this.#file.start };
+  }
+
+  /** JavaScript does not load a file that exports one name twice, and the parser of TypeScript does not say so. */
+  #assertExportedOnce(exports: readonly Export[]): void {
+    const names = new Set<string>();
+    for (const each of exports) {
+      if (each.kind === 'all') continue;
+      if (names.has(each.exported)) refuse(`the name "${each.exported}" is exported twice${each.line.describe()}`);
+      names.add(each.exported);
+    }
+  }
+
+  /** Variables or a function that stand directly in the file, with or without `export`. */
+  #declarationOfFile(statement: ts.VariableStatement | ts.FunctionDeclaration, exports: Export[]): Declaration | FunctionDeclaration {
+    const line = this.#file.lineOf(statement);
+    const isExported = statement.modifiers?.some(({ kind }) => kind === K.ExportKeyword) ?? false;
+    const isDefault = statement.modifiers?.some(({ kind }) => kind === K.DefaultKeyword) ?? false;
+    const others = statement.modifiers?.filter(({ kind }) => kind !== K.ExportKeyword && kind !== K.DefaultKeyword);
+    if (ts.isFunctionDeclaration(statement)) {
+      const declared = this.#parts(statement, (parts) => {
+        parts.take('modifiers');
+        return this.#functionDeclaration(statement, parts, others, isDefault ? DEFAULT : undefined);
+      });
+      if (isExported) exports.push({ kind: 'local', exported: isDefault ? DEFAULT : declared.name, local: declared.name, line });
+      return declared;
+    }
+    const declared = this.#parts(statement, (parts) => {
+      parts.take('modifiers');
+      const [other] = others ?? [];
+      if (other) refuse(`the interpreter does not read the word "${other.getText()}" of ${this.#file.kindOf(statement)}${line.describe()}`);
+      return this.#declaration(parts.take('declarationList'));
+    });
+    if (isExported) for (const { name, line: at } of this.#declaredBy(declared)) exports.push({ kind: 'local', exported: name, local: name, line: at });
+    return declared;
+  }
+
+  /** `export default value;` as a constant. */
+  #exportedValue(statement: ts.ExportAssignment): Declaration {
+    const line = this.#file.lineOf(statement);
+    return this.#parts(statement, (parts) => {
+      const initial = this.#expression(parts.take('expression'));
+      const pattern: Pattern<Name> = { kind: 'single', target: { kind: 'name', name: DEFAULT, line }, line };
+      return { kind: 'declaration', isConst: true, variables: [{ pattern, initial, line }], line };
+    });
+  }
+
+  #specifier(expression: ts.Expression): string {
+    return ts.isStringLiteral(expression) ? this.#parts(expression, (parts) => parts.take('text')) : this.#unknown(expression);
+  }
+
+  /** The name of an export: a word, or a text as in `export { a as 'b c' }`. */
+  #exportName(name: ts.ModuleExportName): string {
+    return ts.isIdentifier(name) ? this.#text(name) : this.#specifier(name);
+  }
+
+  #import(statement: ts.ImportDeclaration, requests: Request[], imports: Import[]): void {
+    this.#parts(statement, (parts) => {
+      const line = this.#file.lineOf(statement);
+      const specifier = this.#specifier(parts.take('moduleSpecifier'));
+      requests.push({ specifier, line });
+      const clause = parts.take('importClause');
+      if (!clause) return;
+      this.#parts(clause, (own) => {
+        own.take('isTypeOnly');
+        const name = own.take('name');
+        if (name) imports.push({ kind: 'name', local: this.#text(name), imported: DEFAULT, specifier, line });
+        const bindings = own.take('namedBindings');
+        if (!bindings) return;
+        if (ts.isNamespaceImport(bindings)) {
+          imports.push({ kind: 'namespace', local: this.#parts(bindings, (namespace) => this.#text(namespace.take('name'))), specifier, line });
+          return;
+        }
+        for (const element of this.#parts(bindings, (named) => named.take('elements'))) {
+          if (element.isTypeOnly) continue;
+          this.#parts(element, (one) => {
+            one.take('isTypeOnly');
+            const local = this.#text(one.take('name'));
+            const imported = one.take('propertyName');
+            imports.push({ kind: 'name', local, imported: imported ? this.#exportName(imported) : local, specifier, line: this.#file.lineOf(element) });
+          });
+        }
+      });
+    });
+  }
+
+  #export(statement: ts.ExportDeclaration, requests: Request[], exports: Export[]): void {
+    this.#parts(statement, (parts) => {
+      const line = this.#file.lineOf(statement);
+      parts.take('isTypeOnly');
+      const from = parts.take('moduleSpecifier');
+      const specifier = from && this.#specifier(from);
+      if (specifier !== undefined) requests.push({ specifier, line });
+      const clause = parts.take('exportClause');
+      if (!clause || ts.isNamespaceExport(clause)) {
+        if (specifier === undefined) return this.#unknown(statement);
+        const exported = clause && this.#parts(clause, (namespace) => this.#exportName(namespace.take('name')));
+        exports.push(exported === undefined ? { kind: 'all', specifier, line } : { kind: 'namespace', exported, specifier, line });
+        return;
+      }
+      for (const element of this.#parts(clause, (named) => named.take('elements'))) {
+        if (element.isTypeOnly) continue;
+        this.#parts(element, (one) => {
+          one.take('isTypeOnly');
+          const at = this.#file.lineOf(element);
+          const exported = this.#exportName(one.take('name'));
+          const property = one.take('propertyName');
+          const name = property ? this.#exportName(property) : exported;
+          exports.push(specifier === undefined ? { kind: 'local', exported, local: name, line: at } : { kind: 'forwarded', exported, imported: name, specifier, line: at });
+        });
+      }
+    });
   }
 
   /** @param owner what the statement stands behind, such as `an "if"` */
   #branch(statement: ts.Statement, owner: string): Branch {
+    // Without the type the next statement would stand there.
+    if (isType(statement)) return this.#unknown(statement);
     const branch = this.#statement(statement);
     // JavaScript does not load such a file, and the parser of TypeScript does not say so.
     return branch.kind === 'declaration' || branch.kind === 'function declaration' ? refuse(`a declaration stands behind ${owner} without a block${branch.line.describe()}`) : branch;
@@ -735,6 +890,11 @@ class Reader {
   #keyword(expression: ts.Expression, value: boolean | null): Literal {
     return this.#parts(expression, () => ({ kind: 'literal', value, line: this.#file.lineOf(expression) }));
   }
+}
+
+/** Reads a file of an app. It refuses, with the kind and the line, everything that the interpreter does not know. */
+export function readModule(source: string, path: string): ModuleTree {
+  return new Reader(new ParsedFile(source, path)).module();
 }
 
 /** Reads a file that has one handler and nothing else. It refuses, with the kind and the line, everything that the interpreter does not know. */

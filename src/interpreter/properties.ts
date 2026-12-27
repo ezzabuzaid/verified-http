@@ -6,10 +6,13 @@ import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
 import { ages } from './ages.ts';
 import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
+import { Foreign } from './library.ts';
 import { isIterator, LONGEST_LIST } from './looks.ts';
+import { moduleState } from './module-state.ts';
 import { nativeTable } from './native-table.ts';
 import type { NativeFunction } from './native-table.ts';
 import { Rows } from './rows.ts';
+import { ModuleNamespace } from './scope.ts';
 import { isTable } from './tables.ts';
 import type { Line } from './tree.ts';
 import { isPrimitive, kindOf, use } from './values.ts';
@@ -49,7 +52,7 @@ function receiverOf(value: unknown): Receiver {
   if (outsideOf(value) !== 'plain') return { kind: 'closed' };
   if (isList(value)) return { kind: 'list', list: value as unknown[] };
   if (isCollection(value)) return { kind: 'collection', collection: value };
-  if (types.isNativeError(value) && errorPrototypes.has(Reflect.getPrototypeOf(value)) && ownObjects.has(value)) return { kind: 'error', error: value };
+  if (types.isNativeError(value) && errorPrototypes.has(Reflect.getPrototypeOf(value)) && (ownObjects.has(value) || moduleState.objectOf(value))) return { kind: 'error', error: value };
   return isPlainObject(value) ? { kind: 'object', object: value } : { kind: 'closed' };
 }
 
@@ -66,6 +69,7 @@ function isPlainObject(value: object): value is PlainObject {
 function describe(value: unknown): string {
   if (isTable(value)) return 'a table';
   if (value instanceof Rows) return 'the rows of where()';
+  if (value instanceof ModuleNamespace) return 'a module';
   const receiver = receiverOf(value);
   if (receiver.kind === 'record') return 'a row or a body';
   if (receiver.kind === 'list') return 'a list';
@@ -91,7 +95,7 @@ function nameOf(key: unknown): Name {
 
 /** The name of a property, as JavaScript makes it of the value in the brackets. */
 export function propertyName(key: unknown, line: Line): string {
-  use(key);
+  use(key, line);
   const name = nameOf(key);
   return name.kind === 'name' ? name.name : refuse(`${name.reason}${line.describe()}`);
 }
@@ -108,6 +112,7 @@ function readingOf(object: unknown, key: unknown): Reading {
   const named = nameOf(key);
   if (named.kind === 'refused') return named;
   const { name } = named;
+  if (object instanceof ModuleNamespace) return { kind: 'value', value: object.read(name) };
   const receiver = receiverOf(object);
   const noModel: Reading = { kind: 'refused', reason: `the interpreter has no model for the property "${name}" of ${describe(object)}` };
   switch (receiver.kind) {
@@ -166,8 +171,9 @@ function ownOrAbsent(holder: object, name: string): Reading | undefined {
 
 /** The value of `object[key]`. */
 export function readProperty(object: unknown, key: unknown, line: Line): unknown {
-  use(object);
-  use(key);
+  if (object instanceof Foreign) return object.property(propertyName(key, line), line);
+  use(object, line);
+  use(key, line);
   const reading = readingOf(object, key);
   switch (reading.kind) {
     case 'value':
@@ -194,8 +200,14 @@ function refuseNames(line: Line): never {
  * And no code that JavaScript runs beside this code may see the change too early or too late.
  */
 export function changeObject(object: object, line: Line): void {
-  if (!ownObjects.has(object)) refuse(`the interpreter does not change an object that the handler did not make${line.describe()}`);
-  calls.change(ages.of(object), 'a list or an object', line);
+  const state = moduleState.objectOf(object);
+  if (!state && !ownObjects.has(object)) refuse(`the interpreter does not change an object that the handler did not make${line.describe()}`);
+  calls.change(ages.of(object), 'a list or an object', line, state);
+}
+
+/** A write to an object that a module made counts as one, also when the interpreter has no meaning for that write. */
+export function changeModuleObject(object: unknown, line: Line): void {
+  if (typeof object === 'object' && object !== null && moduleState.objectOf(object)) changeObject(object, line);
 }
 
 /**
@@ -213,8 +225,9 @@ export function assertNotThenable(value: unknown, line: Line): void {
 
 /** `object[key] = value`. */
 export function writeProperty(object: unknown, key: unknown, value: unknown, line: Line): void {
-  use(object);
+  use(object, line);
   const name = propertyName(key, line);
+  changeModuleObject(object, line);
   const receiver = receiverOf(object);
   switch (receiver.kind) {
     case 'missing':
@@ -255,8 +268,9 @@ function writeToList(list: unknown[], name: string, value: unknown, line: Line):
 
 /** `delete object[key]`. */
 export function deleteProperty(object: unknown, key: unknown, line: Line): boolean {
-  use(object);
+  use(object, line);
   const name = propertyName(key, line);
+  changeModuleObject(object, line);
   const receiver = receiverOf(object);
   if (receiver.kind === 'missing') throw new Thrown(new TypeError('Cannot convert undefined or null to object'));
   if (receiver.kind !== 'object') return refuse(`the interpreter does not delete the property "${name}" of ${describe(object)}${line.describe()}`);
@@ -267,7 +281,7 @@ export function deleteProperty(object: unknown, key: unknown, line: Line): boole
 
 /** `key in object`. */
 export function hasProperty(object: unknown, key: unknown, line: Line): boolean {
-  use(object);
+  use(object, line);
   const receiver = receiverOf(object);
   if (receiver.kind === 'record') return refuseNames(line);
   const name = propertyName(key, line);
@@ -279,7 +293,8 @@ export function hasProperty(object: unknown, key: unknown, line: Line): boolean 
 
 /** Refuses a value that a pattern such as `{ a }` cannot take apart. */
 export function assertHasProperties(value: unknown, line: Line): void {
-  use(value);
+  if (value instanceof Foreign) return value.assertInModule(line);
+  use(value, line);
   // The words of the error that JavaScript throws for null hold the code of the pattern.
   if (value === null || value === undefined || asSymbolic(value)) refuse(`the interpreter does not take ${kindOf(value)} apart${line.describe()}`);
 }
@@ -291,7 +306,7 @@ export function assertNamesAreKnown(value: unknown, line: Line): void {
 
 /** The names that `for (const name in object)` goes through. A name that the loop deletes before its turn gets no turn. */
 export function namesOf(object: unknown, line: Line): Iterable<string> {
-  use(object);
+  use(object, line);
   const receiver = receiverOf(object);
   switch (receiver.kind) {
     case 'missing':
@@ -317,7 +332,7 @@ function* namesLeft(object: object): Generator<string> {
 
 /** The elements of a list, a set, a map or an iterator, or the characters of a text, one after the other. A list that changes on the way shows its new elements, as in JavaScript. */
 export function elementsOf(value: unknown, line: Line): Iterator<unknown, undefined> & Iterable<unknown> {
-  use(value);
+  use(value, line);
   const receiver = receiverOf(value);
   if (receiver.kind === 'list') return elementsOfList(receiver.list);
   if (receiver.kind === 'primitive' && typeof receiver.value === 'string') return stepsOf(receiver.value);
@@ -348,15 +363,15 @@ export function makeList(elements: Iterable<unknown>, line: Line): unknown[] {
     if (list.length === LONGEST_LIST) refuse(`the interpreter does not make a list of more than 10,000 elements${line.describe()}`);
     list.push(element);
   }
-  ages.made(list);
+  ages.made(list, line);
   return list;
 }
 
 /** A new object of the app. The later one of two entries with the same name wins, and the name keeps its first place. */
-export function makeObject(entries: Iterable<readonly [name: string, value: unknown]>): PlainObject {
+export function makeObject(entries: Iterable<readonly [name: string, value: unknown]>, line: Line): PlainObject {
   const object: PlainObject = {};
   for (const [name, value] of entries) object[name] = value;
-  ages.made(object);
+  ages.made(object, line);
   return object;
 }
 
@@ -371,7 +386,7 @@ export function fieldsOf(value: unknown, line: Line): Readonly<Record<string, un
 
 /** What `{ ...value }` copies: the properties of the object itself. JavaScript finds none in null, a number or a boolean. */
 export function* entriesOf(value: unknown, line: Line): Generator<readonly [name: string, value: unknown]> {
-  use(value);
+  use(value, line);
   const receiver = receiverOf(value);
   if (receiver.kind === 'missing' || (receiver.kind === 'primitive' && typeof receiver.value !== 'string')) return;
   if (receiver.kind === 'record') refuseNames(line);
