@@ -199,7 +199,7 @@ void test('compare: the interpreter on whole apps has the four groups, and real 
     'the two contradict: 1',
     'the second follows more: 1',
     'compared: apps 1, routes 4, verdicts of a route and an invariant 4, pairs of the census 0',
-    'what real requests do in each app where the second follows more:',
+    'what real requests do in each app where the second follows more or gives another verdict than the first:',
     `  not reached: rows-read-twice.ts POST /tasks / ${invariant}`,
     `  broken: rows-read-twice.ts POST /bug/some-before-a-loop / ${invariant}: POST /bug/some-before-a-loop {}`,
     'sent to:',
@@ -228,6 +228,51 @@ void test('compare: real requests find each wrong PROVED, also one that needs tw
     'FALSE PROVED: 2',
   ]);
   assert.equal(exitCode, 1);
+});
+
+/** Labels of `POST /bug` of broken-proof.ts by hand, with the two requests that break the invariant there. */
+function bugLabelled(label: 'PROVED' | 'VIOLATED' | 'UNKNOWN'): ProvedLabels {
+  return {
+    kind: 'app',
+    name: 'broken-proof.ts',
+    routes: 1,
+    labels: [['broken-proof.ts POST /bug / done within total', label]],
+    requests: [
+      { method: 'POST', path: '/tasks', bodies: [{ total: 0 }] },
+      { method: 'POST', path: '/bug', bodies: [{ id: 1, amount: 0 }] },
+    ],
+  };
+}
+
+void test.each(
+  [
+    { group: 'the two contradict', knownFaults: [] },
+    { group: 'a known fault of the first', knownFaults: ['broken-proof.ts POST /bug / done within total'] },
+  ],
+  ({ group, knownFaults }) =>
+    test(`compare: real requests judge an app where the only difference is in the group "${group}"`, async () => {
+      const app = join(import.meta.dirname, 'compare/apps/broken-proof.ts');
+
+      const { text } = await compareApps([{ file: app, first: bugLabelled('PROVED'), second: bugLabelled('VIOLATED') }], new Set(knownFaults));
+
+      const lines = text.split('\n');
+      assert.ok(lines.includes(`${group}: 1`));
+      assert.ok(lines.includes('the second follows more: 0'));
+      assert.deepEqual(
+        lines.filter((line) => line.startsWith('  broken: ')),
+        ['  broken: broken-proof.ts POST /bug / done within total: POST /tasks {"total":0}, then POST /bug {"id":1,"amount":0}'],
+      );
+    }),
+);
+
+void test('compare: an app where the second is only stricter gets no real request', async () => {
+  const app = join(import.meta.dirname, 'compare/apps/broken-proof.ts');
+
+  const { text } = await compareApps([{ file: app, first: bugLabelled('PROVED'), second: bugLabelled('UNKNOWN') }]);
+
+  const lines = text.split('\n');
+  assert.ok(lines.includes('the second is stricter: 1'));
+  assert.equal(lines.includes('sent to:'), false);
 });
 
 void test('compare: the app that gets the real requests can write no file and call no server', async () => {

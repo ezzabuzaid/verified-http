@@ -7,7 +7,7 @@ import { measureApp } from './measured-app.ts';
 import { fourAtATime } from './tasks.ts';
 
 // Compares the executor, which is the first, with the interpreter, which is the second, on the apps. Names such as `shop.ts` choose some of them.
-// Where the interpreter follows more, real requests to the unchanged app say whether it is right.
+// In each app where the second follows more or gives another verdict than the first, real requests to the unchanged app say whether it is right.
 const names = process.argv.slice(2);
 // The apps of the tests that no front end gives a verdict for are not conformance apps, but a verdict of one front end alone must show.
 const files = [...new Set([...appFiles, ...conformanceApps.map(({ file }) => file)])].filter((file) => names.length === 0 || names.includes(basename(file)));
