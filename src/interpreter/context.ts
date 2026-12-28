@@ -1,9 +1,12 @@
 import { isPlainDate, outsideOf } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
 import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
+import { calls } from './calls.ts';
+import { Thrown } from './completion.ts';
 import { HostObject } from './host-object.ts';
 import { Foreign } from './library.ts';
 import { isTooLarge, partsOf } from './looks.ts';
+import type { OwnHandlers } from './own-handlers.ts';
 import { Pending } from './pending.ts';
 import { Rows } from './rows.ts';
 import { statusOf } from './status.ts';
@@ -13,7 +16,7 @@ import { isPrimitive, kindOf } from './values.ts';
 
 // What a handler gets from Hono, as far as the interpreter has a meaning for it.
 
-/** What `c.json(…)` gives. Nobody reads its body, so only the status is known. */
+/** What `c.json(…)` gives, and what `error.getResponse()` gives in the error handler. Nobody reads its body, so only the status is known. */
 export class Answer extends HostObject {
   readonly status: number;
 
@@ -67,6 +70,9 @@ class RequestReader extends HostObject {
     if (key !== 'valid') return this.refuseName(key, line);
     const [target, ...rest] = values;
     if (target !== 'json' || rest.length > 0) return refuse(`the interpreter follows only c.req.valid('json')${line.describe()}`);
+    // The error handler and the notFound handler run for a request without a body too.
+    const { role } = calls;
+    if (role === 'error handler' || role === 'notFound handler') return refuse(`the interpreter does not follow c.req.valid() in the ${role} of the app${line.describe()}`);
     // Every call gives the same object.
     return this.#body ? this.#body.value : refuse(`the handler asks for c.req.valid('json'), and its route has no input()${line.describe()}`);
   }
@@ -76,15 +82,18 @@ class RequestReader extends HostObject {
 export class Context extends HostObject {
   readonly #env: Readonly<Record<string, unknown>>;
   readonly #request: RequestReader;
+  readonly #handlers: OwnHandlers;
 
   /**
    * @param tables the tables by their names. A real `c.env` holds them and nothing else, so an app may ask for its names.
    * @param body the value that the `input()` of the route gives, when it has one
+   * @param handlers who answers `c.notFound()`
    */
-  constructor(tables: Readonly<Record<string, unknown>>, body: { readonly value: unknown } | undefined) {
+  constructor(tables: Readonly<Record<string, unknown>>, body: { readonly value: unknown } | undefined, handlers: OwnHandlers) {
     super('c');
     this.#env = tables;
     this.#request = new RequestReader(body);
+    this.#handlers = handlers;
   }
 
   override read(key: string, line: Line): unknown {
@@ -94,9 +103,12 @@ export class Context extends HostObject {
   }
 
   override call(key: string, values: readonly unknown[], line: Line): unknown {
+    if (key === 'notFound') return this.#handlers.notFoundInside(this);
     if (key !== 'json') return this.refuseName(key, line);
     const [body, status = 200, ...rest] = values;
     if (rest.length > 0) return refuse(`the interpreter does not follow the headers of c.json()${line.describe()}`);
+    // Hono looks at the body before the status. `undefined` inside an object or a list is fine.
+    if (body === undefined) throw new Thrown(new TypeError('Value is not JSON serializable'));
     assertHasText(body, line);
     return new Answer(statusOf(status, 'c.json()', line));
   }

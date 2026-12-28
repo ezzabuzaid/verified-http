@@ -4,6 +4,7 @@ import { AppValue, areInvariants, SchemaValue } from './framework.ts';
 import type { AppFunction } from './functions.ts';
 import { diskFiles, loadApp } from './modules.ts';
 import type { AppFiles } from './modules.ts';
+import { OwnHandlers } from './own-handlers.ts';
 import type { Registration } from './registration.ts';
 import type { UnreadFunction } from './tree.ts';
 
@@ -12,6 +13,8 @@ export interface InterpretedApp {
   readonly schema: DatabaseSchema;
   /** In the order of the file. */
   readonly registrations: readonly Registration[];
+  /** Who answers when no handler of a route does. */
+  readonly handlers: OwnHandlers;
   readonly invariants: Readonly<Record<string, AppFunction>>;
   /** The functions of the app that the interpreter could not read. */
   readonly unread: readonly UnreadFunction[];
@@ -30,5 +33,5 @@ export async function readApp(path: string, files: AppFiles = diskFiles): Promis
   // The host gives the handlers the tables of the export.
   if (!(schema instanceof SchemaValue) || app.schema !== schema) return refuse('the export "schema" is not the one that defineApp() got');
   if (!areInvariants(invariants)) return refuse('the export "invariants" is no object whose values are functions of the app');
-  return { schema: schema.schema, registrations: app.registrations, invariants, unread: loaded.unread };
+  return { schema: schema.schema, registrations: app.registrations, handlers: new OwnHandlers(app.onError, app.notFound), invariants, unread: loaded.unread };
 }

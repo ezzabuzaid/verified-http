@@ -25,9 +25,18 @@ export function isFullStack(error: unknown): boolean {
   return error instanceof RangeError && error.message === 'Maximum call stack size exceeded';
 }
 
+/** What Hono calls a function of the app for. */
+export type Role = 'handler' | 'error handler' | 'notFound handler';
+
 /** One call of a function of the app. It knows each promise that its code got from a call and that is still closed: neither awaited nor returned. */
 export class Frame {
+  /** Nothing for a function that the app itself calls, such as a helper. */
+  readonly role: Role | undefined;
   readonly #closed = new Set<Pending>();
+
+  constructor(role?: Role) {
+    this.role = role;
+  }
 
   /** The code of this call called an async function. */
   add(pending: Pending): void {
@@ -128,6 +137,11 @@ class Calls {
   /** The call whose code runs now. The check itself calls a handler, and the handler has no such call around it. */
   get current(): Frame | undefined {
     return this.#frames.at(-1);
+  }
+
+  /** The role of the code that runs now. A helper works for the nearest function below it that Hono called: `c.notFound()` in a handler starts a function with a role of its own. */
+  get role(): Role | undefined {
+    return this.#frames.findLast(({ role }) => role !== undefined)?.role;
   }
 
   /** The call of an async function whose own code runs now. The reader refuses an `await` anywhere else. */

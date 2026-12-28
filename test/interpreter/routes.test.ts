@@ -17,14 +17,12 @@ void test.each(
     { form: "app.route('/more', app);", reason: 'the interpreter does not follow "route" of the app' },
     { form: "app.all('/all', (c) => c.json({}));", reason: 'the interpreter does not follow "all" of the app' },
     { form: "app.on('PURGE', '/on', (c) => c.json({}));", reason: 'the interpreter does not follow "on" of the app' },
-    { form: 'app.onError((error, c) => c.json({}, 409));', reason: 'the interpreter does not follow "onError" of the app' },
-    { form: 'app.notFound((c) => c.json({}, 404));', reason: 'the interpreter does not follow "notFound" of the app' },
     { form: "app.basePath('/base');", reason: 'the interpreter does not follow "basePath" of the app' },
     { form: "app.mount('/other', (request: Request) => new Response());", reason: 'the interpreter does not follow "mount" of the app' },
     { form: 'const { fetch: answer } = app;', reason: 'the interpreter does not follow "fetch" of the app' },
     { form: "app.request('/right');", reason: 'the interpreter does not follow "request" of the app' },
     { form: 'const { post } = app;', reason: 'the interpreter does not follow "post" of the app' },
-    { form: "app['on' + 'Error']((error: unknown, c: any) => c.json({}, 409));", reason: 'the interpreter does not follow "onError" of the app' },
+    { form: "app['ba' + 'sePath']('/base');", reason: 'the interpreter does not follow "basePath" of the app' },
     { form: 'const box = { app }; box.app.routes;', reason: 'the interpreter does not follow "routes" of the app' },
     { form: 'if (app) {}', reason: 'the interpreter does not follow this use of the app' },
     { form: 'new (app as any)();', reason: 'the interpreter does not follow this use of the app' },
@@ -131,7 +129,7 @@ void test.each(
 void test.each(
   [
     ...['req.path', 'req.raw', 'req.method', 'req.url', 'var', 'res', 'error', 'event', 'json', 'req.valid'].map((name) => ({ body: `if (c.${name}) await wrong(c);`, reason: `the interpreter has no model for "c.${name}"` })),
-    ...["req.param('id')", "req.query('id')", "req.header('id')", 'req.json()', 'req.text()', "get('user')", "set('user', 1)", "text('a')", "html('a')", 'body(null)', 'notFound()', "redirect('/')", 'status(500)', "header('a', 'b')"].map((call) => ({ body: `c.${call};`, reason: `the interpreter has no model for "c.${call.split('(')[0]}"` })),
+    ...["req.param('id')", "req.query('id')", "req.header('id')", 'req.json()', 'req.text()', "get('user')", "set('user', 1)", "text('a')", "html('a')", 'body(null)', "redirect('/')", 'status(500)', "header('a', 'b')"].map((call) => ({ body: `c.${call};`, reason: `the interpreter has no model for "c.${call.split('(')[0]}"` })),
     { body: 'const { json } = c;', reason: 'the interpreter has no model for "c.json"' },
     { body: 'const { env, ...others } = c;', reason: 'the interpreter does not spread an object of a class into an object' },
     { body: "if ('user' in c) await wrong(c);", reason: 'the interpreter does not ask which names an object of a class has' },
@@ -173,7 +171,8 @@ void test.each(
   [
     { answer: 'c.json({})', label: 'VIOLATED' },
     { answer: 'c.json({}, undefined)', label: 'VIOLATED' },
-    { answer: 'c.json(undefined, 200)', label: 'VIOLATED' },
+    // Hono throws, and the host undoes the request.
+    { answer: 'c.json(undefined, 200)', label: 'UNKNOWN: an error that no "throw" of the app made ended the handler, and the checker cannot tell whether a real request would fail the same way (TypeError: Value is not JSON serializable)' },
     { answer: 'c.json([1, null, { a: new Date(0) }], 499)', label: 'VIOLATED' },
     { answer: 'c.json({ size, list: [size] }, 409)', label: 'VIOLATED' },
     { answer: 'c.json(await c.env.tasks.get(size), 400)', label: 'VIOLATED' },
@@ -198,6 +197,7 @@ void test.each(
     { answer: 'c.json({}, { status: 201 })', reason: `${STATUS} an object` },
     { answer: 'c.json({}, size)', reason: `${STATUS} an unknown whole number` },
     { answer: "c.json({}, 200, { a: 'b' })", reason: 'the interpreter does not follow the headers of c.json()' },
+    { answer: 'c.json(() => 1)', reason: 'the interpreter does not give a function to c.json()' },
     { answer: 'c.json({ a: () => 1 })', reason: 'the interpreter does not give a function to c.json()' },
     { answer: 'c.json({ a: { toJSON: () => 1 } })', reason: 'the interpreter does not give a function to c.json()' },
     { answer: 'c.json([[Math.max]])', reason: 'the interpreter does not give a function to c.json()' },

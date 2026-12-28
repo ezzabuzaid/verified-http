@@ -25,7 +25,7 @@ export class OtherCodeRan extends Unexplained {
 /**
  * Says whether the app has code that the checker did not follow. When it has, no route of the app is PROVED.
  * JavaScript has no wall between the functions of one process. Such code can change a variable of a module, the app object (`app.onError(…)`), a function of JavaScript (`Math.max = …`) or a schema of zod, and it can do so
- * behind the point where the checker stopped, where no path goes. So a list of what was seen is never enough: the app is known only when each function was read, each path of each route was followed to an end that the app meant, and no path wrote.
+ * behind the point where the checker stopped, where no path goes. So a list of what was seen is never enough: the app is known only when each function was read, each path of each route and of each request that reaches no handler was followed to an end that the app meant, and no path wrote.
  */
 export class StateRule {
   /** Who was seen to change an item. */
@@ -36,23 +36,29 @@ export class StateRule {
   /** Why a route is UNKNOWN by itself. */
   readonly #refused = new Map<Registration, string>();
 
-  /** @param pathsOf follows a route path by path. The solver is not asked, so a path that no request can take counts too. */
-  constructor(registrations: readonly Registration[], unread: readonly UnreadFunction[], pathsOf: (route: Registration) => Iterable<SymbolicRun>) {
+  /**
+   * @param pathsOf follows a route path by path. The solver is not asked, so a path that no request can take counts too.
+   * @param others the paths of each kind of request that reaches no handler, by what a reason calls it. No verdict is about them, and they run code of the app too.
+   */
+  constructor(registrations: readonly Registration[], unread: readonly UnreadFunction[], pathsOf: (route: Registration) => Iterable<SymbolicRun>, others: ReadonlyMap<string, Iterable<SymbolicRun>>) {
     const [first] = unread;
     if (first) this.#doubt = `the interpreter does not read a function of the app, because ${first.reason}`;
     for (const route of registrations) {
       const reads = new Set<StateItem>();
       this.#reads.set(route, reads);
-      for (const run of pathsOf(route)) this.#add(route, run, reads);
+      for (const run of pathsOf(route)) {
+        for (const item of moduleState.accessOf(run.execution).reads) reads.add(item);
+        if (run.ending instanceof GaveUp) this.#refused.set(route, run.ending.reason);
+        this.#add(route.describe(), run);
+      }
     }
+    for (const [request, runs] of others) for (const run of runs) this.#add(request, run);
   }
 
-  #add(route: Registration, { execution, ending }: SymbolicRun, reads: Set<StateItem>): void {
-    const access = moduleState.accessOf(execution);
-    for (const item of access.reads) reads.add(item);
-    for (const item of access.writes) if (!this.#writers.has(item)) this.#writers.set(item, route.describe());
-    if (ending instanceof GaveUp) this.#refused.set(route, ending.reason);
-    if (isLost(ending)) this.#doubt ??= `the interpreter does not follow ${route.describe()} to its end, because ${ending.reason}`;
+  /** @param request who ran, as a reason names it */
+  #add(request: string, { execution, ending }: SymbolicRun): void {
+    for (const item of moduleState.accessOf(execution).writes) if (!this.#writers.has(item)) this.#writers.set(item, request);
+    if (isLost(ending)) this.#doubt ??= `the interpreter does not follow ${request} to its end, because ${ending.reason}`;
   }
 
   /** Why the interpreter does not follow a route itself. */

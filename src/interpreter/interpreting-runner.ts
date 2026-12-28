@@ -11,7 +11,7 @@ import { Thrown } from './completion.ts';
 import { Answer, Context } from './context.ts';
 import { nextHandler } from './framework.ts';
 import { callHandler } from './functions.ts';
-import { isHttpException } from './http-exception.ts';
+import { unreadableBody } from './http-exception.ts';
 import { readInput } from './input.ts';
 import type { InterpretedApp } from './interpreted-app.ts';
 import { moduleState } from './module-state.ts';
@@ -31,6 +31,29 @@ function obstacleOf(route: Registration, all: readonly Registration[]): string |
   return undefined;
 }
 
+/** One kind of request: who answers it, and what happens to an error on the way. */
+interface RequestKind {
+  /** The value that `input()` gives, when the request reaches one that accepts its body. */
+  readonly bodyOf: (request: SymbolicRequest) => { readonly value: unknown } | undefined;
+  readonly answer: (context: Context) => Answer;
+  /**
+   * How often Hono asks an error handler that throws each time, before the request fails.
+   * An error that leaves the error handler goes on to the function in front, and at last to the request as a whole, and each of them asks again. A route without an `input()` has one function, and Hono asks once.
+   */
+  readonly mostErrors: number;
+}
+
+/** Hono throws in `input()`, before the schema sees the body. */
+function withUnreadableBody(message: string): RequestKind {
+  return {
+    bodyOf: () => undefined,
+    answer: () => {
+      throw new Thrown(unreadableBody(message));
+    },
+    mostErrors: 2,
+  };
+}
+
 /** Interprets the handler of a route on symbolic values, once for each path through it. Node.js runs no code of the app. */
 export class InterpretingRunner implements FrontEnd {
   readonly #smt: Smt;
@@ -41,7 +64,7 @@ export class InterpretingRunner implements FrontEnd {
   constructor(smt: Smt, app: InterpretedApp) {
     this.#smt = smt;
     this.#app = app;
-    this.#rule = new StateRule(app.registrations, app.unread, (route) => this.#eachPath(route, obstacleOf(route, app.registrations)));
+    this.#rule = new StateRule(app.registrations, app.unread, (route) => this.#eachPath(route, obstacleOf(route, app.registrations)), this.#withoutHandler());
   }
 
   /** Each method and path once. Two registrations of the same one give one route, which is UNKNOWN. */
@@ -78,13 +101,39 @@ export class InterpretingRunner implements FrontEnd {
     return new SymbolicRun(this.#smt, execution, new SymbolicDatabase(this.#app.schema, this.#smt, execution), new SymbolicRequest(this.#smt), new OtherCodeRan(doubt));
   }
 
+  /**
+   * The requests that run code of the app and reach no handler, by what a reason calls them.
+   * A body that `input()` refuses is not here: the framework answers it with a 400, and no code of the app runs.
+   */
+  #withoutHandler(): ReadonlyMap<string, Iterable<SymbolicRun>> {
+    const { handlers } = this.#app;
+    return new Map([
+      ['a request whose body is no JSON', this.#pathsOf(withUnreadableBody('Malformed JSON in request body'))],
+      ['a request with a content type that is no single one', this.#pathsOf(withUnreadableBody('Invalid Content-Type'))],
+      ['a request to a path without a route', this.#pathsOf({ bodyOf: () => undefined, answer: (context) => handlers.answerNotFound(context), mostErrors: 1 })],
+    ]);
+  }
+
   /** @param obstacle why the handler is not followed. Then there is one path, which gives up. */
-  *#eachPath(route: Registration, obstacle: string | undefined): Generator<SymbolicRun> {
+  #eachPath(route: Registration, obstacle: string | undefined): Generator<SymbolicRun> {
+    return this.#pathsOf({
+      // A refused route has its body too when that can be read, because the replay takes its requests from it.
+      bodyOf: (request) => (route.input && route.method !== 'GET' ? { value: readInput(request, route.input) } : undefined),
+      answer: (context) => {
+        if (obstacle !== undefined) return refuse(obstacle);
+        const answer = callHandler(route.handler, [context, nextHandler]);
+        return answer instanceof Answer ? answer : refuse(`the handler gives something else than the answer of c.json()${route.line.describe()}`);
+      },
+      mostErrors: route.input ? 3 : 1,
+    });
+  }
+
+  *#pathsOf(kind: RequestKind): Generator<SymbolicRun> {
     for (let decisions: Decisions | undefined = new Decisions(), count = 1; decisions; count += 1) {
       const execution: Execution = new Execution(this.#smt, decisions, this.#smt.int('now'));
       const database = new SymbolicDatabase(this.#app.schema, this.#smt, execution);
       const request = new SymbolicRequest(this.#smt);
-      const status = executions.run(execution, () => this.#statusOf(execution, () => this.#answer(route, database, request, obstacle)));
+      const status = executions.run(execution, () => this.#statusOf(execution, kind, () => new Context(database.tables(), kind.bodyOf(request), this.#app.handlers)));
       const judged = execution.judge(new Response(null, { status }));
       const ending = judged instanceof GaveUp || count < MOST_PATHS ? judged : new GaveUp(`the handler has more than ${MOST_PATHS} paths`);
       decisions = ending instanceof GaveUp ? undefined : execution.nextDecisions();
@@ -92,31 +141,33 @@ export class InterpretingRunner implements FrontEnd {
     }
   }
 
-  #answer(route: Registration, database: SymbolicDatabase, request: SymbolicRequest, obstacle: string | undefined): Answer {
-    // A refused route has its body too when that can be read, because the replay takes its requests from it.
-    const body = route.input && route.method !== 'GET' ? { value: readInput(request, route.input) } : undefined;
-    if (obstacle !== undefined) return refuse(obstacle);
-    const answer = callHandler(route.handler, [new Context(database.tables(), body), nextHandler]);
-    return answer instanceof Answer ? answer : refuse(`the handler gives something else than the answer of c.json()${route.line.describe()}`);
-  }
-
-  /**
-   * The status of the answer. For an error that nobody caught it is what the error handler of `defineApp` answers: the status of an `HTTPException`, and 500 for everything else.
-   * The host undoes a request with 500 or more.
-   */
-  #statusOf(execution: Execution, answer: () => Answer): number {
+  /** The status of the answer. The host undoes a request with 500 or more, and one that fails. */
+  #statusOf(execution: Execution, kind: RequestKind, contextOf: () => Context): number {
     try {
-      return answer().status;
+      return this.#answer(execution, kind, contextOf())?.status ?? 500;
     } catch (error) {
-      if (error instanceof Refusal) {
-        execution.failed(error);
-        return 500;
-      }
-      if (!(error instanceof Thrown)) throw error;
-      execution.failed(error.value);
-      return isHttpException(error.value) ? error.value.status : 500;
+      if (!(error instanceof Refusal)) throw error;
+      execution.failed(error);
+      return 500;
     } finally {
       execution.close();
     }
+  }
+
+  /** Gives nothing when the error handler throws each time that Hono asks it. */
+  #answer(execution: Execution, { answer, mostErrors }: RequestKind, context: Context): Answer | undefined {
+    let work = (): Answer => answer(context);
+    for (let asked = 0; asked <= mostErrors; asked += 1) {
+      try {
+        return work();
+      } catch (error) {
+        if (!(error instanceof Thrown)) throw error;
+        const { value } = error;
+        // The run hears of the error first. Else an error handler that answers 500 for everything makes a request that is undone out of an error that nobody meant.
+        execution.failed(value);
+        work = () => this.#app.handlers.answerError(value, context);
+      }
+    }
+    return undefined;
   }
 }

@@ -1,5 +1,6 @@
 import { refuse } from '../check/execution.ts';
 import { AsyncFrame, calls, Frame } from './calls.ts';
+import type { Role } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { declaring, destinationOf, orDefault } from './patterns.ts';
 import { Pending } from './pending.ts';
@@ -80,16 +81,17 @@ function resultOf(tree: FunctionTree, outer: Scope | undefined, values: readonly
   return { value };
 }
 
-function start(tree: FunctionTree, outer: Scope | undefined, values: readonly unknown[]): Pending {
-  const frame = new AsyncFrame();
+function start(tree: FunctionTree, outer: Scope | undefined, values: readonly unknown[], role?: Role): Pending {
+  const frame = new AsyncFrame(role);
   return frame.end(resultOf(tree, outer, values, frame));
 }
 
-function call(code: FunctionTree, outer: Scope, values: readonly unknown[]): unknown {
+/** @param role what Hono calls the function for. Nothing when the app itself calls it. */
+function call(code: FunctionTree, outer: Scope, values: readonly unknown[], role?: Role): unknown {
   const tree = assertRead(code);
-  if (!tree.isAsync) return run(tree, outer, values, new Frame());
+  if (!tree.isAsync) return run(tree, outer, values, new Frame(role));
   calls.startWork('calls an async function', tree.line);
-  const pending = start(tree, outer, values);
+  const pending = start(tree, outer, values, role);
   calls.current?.add(pending);
   return pending;
 }
@@ -120,14 +122,25 @@ export function treeOf(value: unknown): FunctionTree | undefined {
   return typeof value === 'function' ? appFunctions.get(value)?.tree : undefined;
 }
 
+function closureOf(handler: AppFunction): Closure {
+  const closure = appFunctions.get(handler);
+  if (!closure) throw new TypeError('the interpreter calls a handler that is no function of the app');
+  return closure;
+}
+
 /**
  * Calls a function of the app as the host calls a handler, and gives its result as the host that awaits it sees it. An error of the app leaves it as `Thrown`.
  * A handler that is not async has the same result: the host awaits what it gives.
  */
-export function callHandler(handler: AppFunction, values: readonly unknown[]): unknown {
-  const closure = appFunctions.get(handler);
-  if (!closure) throw new TypeError('the interpreter calls a handler that is no function of the app');
-  return start(closure.tree, closure.scope, values).open();
+export function callHandler(handler: AppFunction, values: readonly unknown[], role: Role = 'handler'): unknown {
+  const { tree, scope } = closureOf(handler);
+  return start(tree, scope, values, role).open();
+}
+
+/** Calls a function of the app for a function that runs now, as `c.notFound()` does. The one that runs gets what the function gives: the promise of an async one. */
+export function callInside(handler: AppFunction, values: readonly unknown[], role: Role): unknown {
+  const { tree, scope } = closureOf(handler);
+  return call(tree, scope, values, role);
 }
 
 /** Calls the handler of a file and gives its result, as the host that awaits it sees it. An error of the app leaves it as `Thrown`. */

@@ -97,9 +97,18 @@ function resultOf(name: unknown, line: Line, work: () => unknown): Result {
   }
 }
 
+/** Only the handler of a route writes. A request that reaches no handler runs the other functions of the app too, and no proof looks at that request. */
+function assertMayWrite(name: unknown, line: Line): void {
+  const { role } = calls;
+  if (role === 'error handler' || role === 'notFound handler') refuse(`the ${role} of the app calls ${String(name)}() of a table, and it may only read${line.describe()}`);
+}
+
 function callTable(table: SymbolicTable, name: unknown, { writes, answer }: TableCall, values: Values, line: Line): Pending {
   calls.startWork(`calls ${String(name)}() of a table`, line);
-  if (writes) calls.changeStore();
+  if (writes) {
+    assertMayWrite(name, line);
+    calls.changeStore();
+  }
   const pending = new Pending(
     resultOf(name, line, () => answer(table, values, line)),
     writes,

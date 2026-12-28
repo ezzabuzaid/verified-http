@@ -7,6 +7,7 @@ import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
 import { Foreign, Library } from './library.ts';
 import { moduleState } from './module-state.ts';
+import type { OwnHandler } from './own-handlers.ts';
 import { Registration } from './registration.ts';
 import type { Line } from './tree.ts';
 
@@ -89,20 +90,45 @@ class InputValue extends FrameworkValue {
 const METHODS: ReadonlySet<string> = new Set(['get', 'post', 'put', 'patch', 'delete', 'options']);
 
 /**
- * What `defineApp(schema)` gives. It keeps each route in the order of the file.
- * Every other name, such as `use` or `onError`, can change what each route does, so it refuses the whole app and is never skipped.
+ * What `defineApp(schema)` gives. It keeps each route in the order of the file, and the last function of `onError()` and of `notFound()`: Hono asks for them when a request runs, so their place in the file does not matter.
+ * Every other name, such as `use`, can change what each route does, so it refuses the whole app and is never skipped.
  */
 export class AppValue extends FrameworkValue {
   readonly schema: SchemaValue;
   readonly registrations: Registration[] = [];
+  #onError: OwnHandler | undefined;
+  #notFound: OwnHandler | undefined;
 
   constructor(schema: SchemaValue) {
     super('the app');
     this.schema = schema;
   }
 
-  override callMethod(key: string, values: Values, line: Line): unknown {
-    if (!METHODS.has(key)) return this.property(key, line);
+  /** Nothing when the app keeps the error handler of `defineApp()`. */
+  get onError(): OwnHandler | undefined {
+    return this.#onError;
+  }
+
+  /** Nothing when the app keeps the one of Hono. */
+  get notFound(): OwnHandler | undefined {
+    return this.#notFound;
+  }
+
+  // Each call gives the app back, as in Hono, so another one can stand behind it.
+  override callMethod(key: string, values: Values, line: Line): this {
+    if (key === 'onError') this.#onError = this.#ownHandler(key, values, line);
+    else if (key === 'notFound') this.#notFound = this.#ownHandler(key, values, line);
+    else if (METHODS.has(key)) this.#addRoute(key, values, line);
+    else return this.property(key, line);
+    return this;
+  }
+
+  #ownHandler(key: string, [handler, ...rest]: Values, line: Line): OwnHandler {
+    this.assertInModule(line);
+    return isAppFunction(handler) && rest.length === 0 ? { handler, line } : refuse(`the interpreter follows app.${key}() only with one function of the app${line.describe()}`);
+  }
+
+  #addRoute(key: string, values: Values, line: Line): void {
     this.assertInModule(line);
     const [path, ...parts] = values;
     if (typeof path !== 'string' || !path.startsWith('/')) return refuse(`the interpreter follows app.${key}() only with a path that is a text and starts with "/"${line.describe()}`);
@@ -112,8 +138,6 @@ export class AppValue extends FrameworkValue {
     const route = { method: key.toUpperCase(), path };
     if (!isAppFunction(handler) || rest.length > 0) return refuse(`the interpreter follows a route only with at most one input() and one function of the app, and ${route.method} ${path} has something else, such as a middleware${line.describe()}`);
     this.registrations.push(new Registration(route, input, handler, line));
-    // Hono gives the app back, so another route can stand behind it.
-    return this;
   }
 }
 

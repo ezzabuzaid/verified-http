@@ -11,11 +11,13 @@ import { SymbolicFloat } from '../symbolic/symbolic-float.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
 import { SymbolicString } from '../symbolic/symbolic-string.ts';
 import { ages } from './ages.ts';
-import { isFullStack } from './calls.ts';
+import { calls, isFullStack } from './calls.ts';
 import { Thrown } from './completion.ts';
+import { Answer } from './context.ts';
 import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
 import { HostObject } from './host-object.ts';
+import { isHttpException } from './http-exception.ts';
 import { Foreign } from './library.ts';
 import { isIterator, list, LONGEST_LIST, MOST_PARTS, plainCall } from './looks.ts';
 import type { Obstacle } from './looks.ts';
@@ -116,6 +118,8 @@ export function methodOf(object: unknown, name: unknown): Method | undefined {
       return own();
     };
   }
+  // Each call gives a new answer with the status of the exception. Only the error handler of the app may ask for one.
+  if (name === 'getResponse' && isHttpException(object) && calls.role === 'error handler') return () => new Answer(object.status);
   const method = inheritedMethod(object, name);
   return method ? (values, line) => callNative(method, object, values, line) : storeMethod(object, name);
 }
