@@ -12,6 +12,7 @@ function proofOfEnd(code: string, end: string, before = ''): ReturnType<typeof p
 }
 
 const THROW = "throw new Error('no');";
+const CONFLICT = 'app.onError((error, c) => c.json({}, 409));';
 
 // The host undoes a request with 500 or more, so the status of the error handler decides.
 void test.each(
@@ -52,6 +53,21 @@ void test.each(
       const proof = await proofOfEnd(`app.onError(${handler});`, end);
 
       assert.deepEqual(proof, { 'POST /a': label });
+    }),
+);
+
+// A real store always answers a count, so no code of the app ever handles an error of it. It does refuse a total that is too large to be exact.
+void test.each(
+  [
+    { code: CONFLICT, end: 'await c.env.tasks.count(); return c.json({}, 500);', label: 'PROVED' },
+    { code: CONFLICT, end: 'return c.json(await c.env.tasks.count(), 500);', label: 'PROVED' },
+    { code: '', end: 'try { await c.env.tasks.count(); } catch { return c.json({}, 409); } return c.json({}, 500);', label: 'PROVED' },
+    { code: CONFLICT, end: 'await c.env.tasks.count(); return c.json({}, 409);', label: 'VIOLATED' },
+    { code: CONFLICT, end: "await c.env.tasks.sum('total'); return c.json({}, 500);", label: 'VIOLATED' },
+  ],
+  ({ code, end, label }) =>
+    test(`a total of the store: "${code}" after a wrong write and ${end} is ${label}`, async () => {
+      assert.deepEqual(await proofOfEnd(code, end), { 'POST /a': label });
     }),
 );
 
@@ -111,7 +127,6 @@ void test('onError: a mistake of JavaScript inside it is UNKNOWN', async () => {
 });
 
 const NO_JSON = `UNKNOWN: ${MISTAKE} (TypeError: Value is not JSON serializable)`;
-const CONFLICT = 'app.onError((error, c) => c.json({}, 409));';
 const BUT_RANGE = 'app.onError((error, c) => error instanceof RangeError ? c.json(undefined as any, 500) : c.json({}, 409));';
 
 // Hono throws for a body without a text in JSON, so the status beside it is not the one of the answer. A real request keeps the wrong write in each of these.

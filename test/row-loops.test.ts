@@ -45,7 +45,6 @@ void test('a loop over rows that changes something older than its body, ends ear
     ['/bug/throw-in-a-helper', early],
     ['/bug/continue-outside', early],
     ['/bug/loop-in-a-loop', 'a loop over rows inside another loop over rows is not followed'],
-    ['/bug/count-in-a-loop', early],
   ] as const;
   const paths = new Set<string>(expected.map(([path]) => path));
   const verdicts = result.routes.filter((route) => paths.has(route.path)).map((route) => [route.path, ...route.findings.map((finding) => (finding.label === 'UNKNOWN' ? finding.reason : finding.label))]);
@@ -62,6 +61,19 @@ void test('a loop over rows may change what its body made, also through function
   const own = ['/own-variable', '/own-variable-of-a-loop', '/own-object', '/own-class', '/own-async'];
   assert.deepEqual(own.map((path) => [path, verdicts[`/right${path}`], verdicts[`/bug${path}`]]), own.map((path) => [path, 'PROVED', 'VIOLATED']));
   assert.deepEqual([verdicts['/right/body'], verdicts['/right/loop-in-a-function']], ['PROVED', 'PROVED']);
+  assert.equal(verdicts['/bug/count-in-a-loop'], 'VIOLATED');
+});
+
+// No real request comes to the wrong write of these two.
+void test('a loop over rows follows a total only when its body holds no row of that table', async () => {
+  const check = new AppCheck(file, 1);
+
+  const result = await check.check();
+
+  assert.ok(!(result instanceof InterruptedCheck));
+  const verdicts = Object.fromEntries(result.routes.map((route) => [route.path, route.findings.map((finding) => (finding.label === 'UNKNOWN' ? finding.reason : finding.label)).join()]));
+  assert.equal(verdicts['/right/count-beside-its-row'], 'inside a loop over rows, a total of the table "notes" is not followed when the loop also reads a row of that table');
+  assert.equal(verdicts['/right/count-of-another-table'], 'PROVED');
 });
 
 // Nothing in the code says that an iterator changes when it is read.

@@ -35,10 +35,13 @@ export class OpenDatabase {
 
   /** Records a row that the handler read or wrote. The lemmas about totals name these rows. */
   touch(table: string, id: IntTerm): void {
-    const already = this.touched.get(table) ?? [];
-    if (already.some((each) => String(each) === String(id))) return;
-    this.touched.set(table, [...already, id]);
+    if (this.isTouched(table, id)) return;
+    this.touched.set(table, [...(this.touched.get(table) ?? []), id]);
     this.noted.push(id);
+  }
+
+  isTouched(table: string, id: IntTerm): boolean {
+    return this.touched.get(table)?.some((each) => String(each) === String(id)) ?? false;
   }
 
   /** Records an id that can name a group: a new id, or the value of a link. */

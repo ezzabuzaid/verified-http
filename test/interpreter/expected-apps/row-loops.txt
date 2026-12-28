@@ -28,7 +28,7 @@ UNKNOWN  | UNKNOWN  | POST /bug/return / the done part never passes the total
 UNKNOWN  | UNKNOWN  | POST /bug/throw-in-a-helper / the done part never passes the total
 UNKNOWN  | UNKNOWN  | POST /bug/continue-outside / the done part never passes the total
 UNKNOWN  | UNKNOWN  | POST /bug/loop-in-a-loop / the done part never passes the total
-UNKNOWN  | UNKNOWN  | POST /bug/count-in-a-loop / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/count-in-a-loop / the done part never passes the total
 UNKNOWN  | PROVED   | POST /bug/iterator-in-a-loop / the done part never passes the total
 UNKNOWN  | PROVED   | POST /bug/iterator-in-a-pattern / the done part never passes the total
 UNKNOWN  | PROVED   | POST /bug/iterator-in-a-spread / the done part never passes the total
@@ -44,3 +44,5 @@ UNKNOWN  | PROVED   | POST /right/own-async / the done part never passes the tot
 UNKNOWN  | VIOLATED | POST /bug/own-async / the done part never passes the total
 UNKNOWN  | PROVED   | POST /right/body / the done part never passes the total
 UNKNOWN  | PROVED   | POST /right/loop-in-a-function / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/count-beside-its-row / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/count-of-another-table / the done part never passes the total

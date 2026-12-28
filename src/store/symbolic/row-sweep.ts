@@ -15,6 +15,10 @@ class RowPath {
   readonly decisions: Decisions;
   readonly guards: BoolTerm[] = [];
   readonly writes = new Map<string, Term>();
+  /** The other tables of which the body holds a row that no fact ties to their totals. */
+  readonly held = new Set<string>();
+  /** The other tables that the body asked for a total. */
+  readonly totalled = new Set<string>();
   /** Every answer that the body got so far, in order. Two paths with the same answers are at the same place of the body. */
   answers = '';
   /** The line of the app whose write the store refused on this path. */
@@ -173,6 +177,27 @@ export class RowSweep implements Scope, RowDecider {
 
   conditions(): readonly BoolTerm[] {
     return [this.#matches, ...(this.#path?.guards ?? [])];
+  }
+
+  /** The body read a row of another table, or it knows that one exists. */
+  holdsRow(table: string): void {
+    this.#current().held.add(table);
+    this.#refuseTotalBesideRow(table);
+  }
+
+  /** The body asks for a total of another table. */
+  asksTotal(table: string): void {
+    this.#current().totalled.add(table);
+    this.#refuseTotalBesideRow(table);
+  }
+
+  /**
+   * The facts that tie a total to the rows (`SumLemmas`) name the rows that the handler read, and none that the body of a loop read.
+   * So a total could be 0 beside a row that the body holds, and that is no table of a real store. The order of the two does not matter.
+   */
+  #refuseTotalBesideRow(table: string): void {
+    const { held, totalled } = this.#current();
+    if (held.has(table) && totalled.has(table)) refuse(`inside a loop over rows, a total of the table "${table}" is not followed when the loop also reads a row of that table`);
   }
 
   /**

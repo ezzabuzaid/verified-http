@@ -63,7 +63,6 @@ void test.each(
     { path: '/bug/return', body: 'for (const task of await tasks.where(every)) if (task.done > 5) return; await tasks.insert(wrong);', verdict: EARLY },
     { path: '/bug/throw-in-a-helper', body: "const mustBeSmall = (task) => { if (task.done > 5) throw new Error('too much is done'); }; for (const task of await tasks.where(every)) mustBeSmall(task); await tasks.insert(wrong);", verdict: EARLY },
     { path: '/bug/continue-outside', body: 'outside: for (const _turn of [1]) { for (const task of await tasks.where(every)) if (task.done > 5) continue outside; await tasks.insert(wrong); }', verdict: EARLY },
-    { path: '/bug/count-in-a-loop', body: 'for (const task of await tasks.where(every)) { const count = await notes.count(); if (count >= 0) await tasks.update(task.id, { total: 0, done: 1 }); }', verdict: EARLY },
     {
       path: '/bug/loop-in-a-loop',
       body: 'const inner = await notes.where((note) => note.size >= 0); const before = await tasks.count(); for (const task of await tasks.where(every)) { for (const _note of inner); await tasks.delete(task.id); } if (before > 1 && (await tasks.count()) === 0) await tasks.insert(wrong);',
@@ -77,6 +76,60 @@ void test.each(
   ({ path, body, verdict }) =>
     test(`interpreter: a loop over rows that changes something older than its body, ends early or has another loop in it is UNKNOWN: ${path}`, async () => {
       assert.equal(await verdictOf(body), verdict);
+    }),
+);
+
+void test('interpreter: a count of another table does not end a loop over rows, so the wrong write behind it is VIOLATED: /bug/count-in-a-loop', async () => {
+  const verdict = await verdictOf('for (const task of await tasks.where(every)) { const count = await notes.count(); if (count >= 0) await tasks.update(task.id, { total: 0, done: 1 }); }');
+
+  assert.equal(verdict, 'VIOLATED');
+});
+
+// No real total of these is below 0, so no request comes to the wrong write.
+void test.each(
+  [
+    { read: 'c.env.parts.count()', verdict: 'PROVED' },
+    { read: 'c.env.parts.count({ taskId: 1 })', verdict: 'PROVED' },
+    { read: 'c.env.parts.count({ taskId: task.id })', verdict: 'UNKNOWN: inside a loop over rows, a total of the group of the current row is not followed' },
+    { read: "c.env.parts.sum('size', { taskId: task.id })", verdict: 'UNKNOWN: inside a loop over rows, a total of the group of the current row is not followed' },
+  ],
+  ({ read, verdict }) =>
+    test(`interpreter: a loop over rows that reads ${read} is never VIOLATED by a total that no store gives`, async () => {
+      assert.equal(await verdictOf(`for (const task of await tasks.where(every)) { try { if ((await ${read}) < 0) await tasks.update(task.id, { total: 0, done: 1 }); } catch {} }`), verdict);
+    }),
+);
+
+const HELD = 'UNKNOWN: inside a loop over rows, a total of the table "parts" is not followed when the loop also reads a row of that table';
+const CURRENT_GROUP = 'UNKNOWN: inside a loop over rows, a total of the group of the current row is not followed';
+const GET = 'const part = await c.env.parts.get(task.id);';
+
+// The condition says when the body writes a wrong row. Real requests break the two routes that are VIOLATED, and no other one.
+void test.each(
+  [
+    // The table of the total is the one that the body read
+    { read: GET, wrongWhen: 'part && (await c.env.parts.count()) === 0', verdict: HELD },
+    { read: GET, wrongWhen: 'part && part.taskId === 1 && (await c.env.parts.count({ taskId: 1 })) === 0', verdict: HELD },
+    { read: GET, wrongWhen: "part && part.size > 3 && (await c.env.parts.sum('size')) < 2", verdict: HELD },
+    { read: 'const part = await c.env.parts.some((each) => each.taskId === task.id);', wrongWhen: 'part && (await c.env.parts.count()) === 0', verdict: HELD },
+    { read: 'const has = async (id) => (await c.env.parts.get(id)) !== undefined; const part = await has(task.id);', wrongWhen: 'part && (await c.env.parts.count()) === 0', verdict: HELD },
+    { read: 'const [part, count] = await Promise.all([c.env.parts.get(task.id), c.env.parts.count()]);', wrongWhen: 'part && count === 0', verdict: HELD },
+    { read: `const count = await c.env.parts.count(); ${GET}`, wrongWhen: 'part && count === 0', verdict: HELD },
+    // The value that the body read by does not have to come from the current row
+    { read: 'const part = await c.env.parts.get(1);', wrongWhen: 'part && (await c.env.parts.count()) === 0', verdict: HELD },
+    { read: 'const part = await c.env.parts.some((each) => each.size > 1);', wrongWhen: 'part && (await c.env.parts.count()) === 0', verdict: HELD },
+    // The key of the group is a value of another row that the body read
+    { read: GET, wrongWhen: 'part && (await c.env.parts.count({ taskId: part.taskId })) < 0', verdict: HELD },
+    { read: 'const note = await notes.get(task.id);', wrongWhen: 'note && (await c.env.parts.count({ taskId: note.size })) < 0', verdict: CURRENT_GROUP },
+    // The table of the loop
+    { read: '', wrongWhen: '(await tasks.count()) === 0', verdict: 'UNKNOWN: inside a loop over the rows of "tasks", count() on the same table is not followed' },
+    // The body holds no row of the table of the total
+    { read: GET, wrongWhen: 'part && (await notes.count()) < 0', verdict: 'PROVED' },
+    { read: GET, wrongWhen: 'part && (await notes.count()) === 0', verdict: 'VIOLATED' },
+    { read: GET, wrongWhen: '!part && (await c.env.parts.count()) === 0', verdict: 'VIOLATED' },
+  ],
+  ({ read, wrongWhen, verdict }) =>
+    test(`interpreter: a loop over rows whose body has "${read}" and writes a wrong row when ${wrongWhen}`, async () => {
+      assert.equal(await verdictOf(`for (const task of await tasks.where(every)) { ${read} try { if (${wrongWhen}) await tasks.update(task.id, { total: 0, done: 1 }); } catch {} }`), verdict);
     }),
 );
 

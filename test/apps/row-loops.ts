@@ -308,7 +308,7 @@ route('/bug/loop-in-a-loop', async (tasks, notes) => {
   if (before > 1 && (await tasks.count()) === 0) await tasks.insert(wrong);
 });
 
-// The store can refuse a count that is too large to be exact. That ends the loop on one path, and the wrong write is on the other one.
+// The store always answers a count, so the loop goes on to the wrong write.
 route('/bug/count-in-a-loop', async (tasks, notes) => {
   for (const task of await tasks.where(every)) {
     const count = await notes.count();
@@ -417,4 +417,16 @@ route('/right/loop-in-a-function', async (tasks) => {
   await work;
   if (!isDone) await tasks.insert(wrong);
   await tasks.count();
+});
+
+// The body holds a note, so the table of notes is not empty.
+route('/right/count-beside-its-row', async (tasks, notes) => {
+  for (const task of await tasks.where(every)) {
+    const note = await notes.get(task.id);
+    if (note && (await notes.count()) === 0) await tasks.update(task.id, { total: 0, done: 1 });
+  }
+});
+// A count is never below 0, and this one is of a table that the body has no row of.
+route('/right/count-of-another-table', async (tasks, notes) => {
+  for (const task of await tasks.where(every)) if ((await notes.count()) < 0) await tasks.update(task.id, { total: 0, done: 1 });
 });

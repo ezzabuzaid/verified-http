@@ -55,7 +55,7 @@ class SqliteRows {
 
   sum(column: string, group: Values | undefined): number {
     if (!this.#schema.kind(column).summable) throw new TypeError(`the column "${column}" has no total`);
-    const total = Number(this.#aggregate(`COALESCE(SUM("${column}"), 0)`, group));
+    const total = Number(this.#aggregate(`exact_sum("${column}")`, group));
     if (!Number.isSafeInteger(total)) throw new StoreRejection(`the total of "${column}" is too large to be exact`);
     return total;
   }
@@ -68,8 +68,6 @@ class SqliteRows {
     const chosen = this.#schema.group(group);
     const condition = chosen ? ` WHERE "${chosen.by}" = ?` : '';
     const statement = this.prepare(`SELECT ${expression} AS result FROM "${this.#name}"${condition}`);
-    // Without this, node:sqlite throws a RangeError of its own for a total that is too large to be exact.
-    statement.setReadBigInts(true);
     const record = chosen ? statement.get(this.#schema.kind(chosen.by).store(chosen.key)) : statement.get();
     return record?.['result'];
   }
@@ -203,6 +201,9 @@ export class SqliteDatabase implements ConcreteDatabase {
 
   constructor(schema: DatabaseSchema) {
     this.#schema = schema;
+    // `SUM` of SQLite adds in 64 bits, so it throws when a sum on the way passes 2^63, also when the total is small.
+    // A BigInt has no such limit. The total is given as text, because it can be too large for an integer of SQLite.
+    this.#sql.aggregate('exact_sum', { start: 0n, step: (total: bigint, value) => total + BigInt(Number(value)), result: String });
     for (const name of schema.names()) {
       const table = schema.table(name);
       const columns = table.names().map((column) => `"${column}" ${table.kind(column).sqlType} NOT NULL`);

@@ -30,8 +30,13 @@ void test.each(
     { body: "if ((await c.env.parts.sum('size', { taskId: 1 })) === 3) await notes.insert({ size: 6 });", verdict: 'VIOLATED' },
     { body: 'const [note, other] = await Promise.all([notes.get(1), notes.get(2)]); if (note && other) await notes.update(1, { size: other.size });', verdict: 'PROVED' },
     { body: 'const [note, other] = await Promise.all([notes.get(1), notes.get(2)]); if (note && other) await notes.update(1, { size: other.size + 1 });', verdict: 'VIOLATED' },
-    // Both counts can be too large to be exact, and the faster one gives the error.
-    { body: 'await Promise.all([notes.count(), tasks.count()]);', verdict: 'UNKNOWN: more than one element of "Promise.all" throws, and the faster one gives the error (orders.ts:2)' },
+    { body: 'await Promise.all([notes.count(), tasks.count()]);', verdict: 'PROVED' },
+    { body: 'if ((await notes.count()) === 0) await notes.insert({ size: 6 });', verdict: 'VIOLATED' },
+    // No database is large enough for so many rows.
+    { body: 'if ((await notes.count()) > 9_007_199_254_740_990) await notes.insert({ size: 6 });', verdict: 'PROVED' },
+    { body: 'if ((await notes.count()) + 1 === 0) await notes.insert({ size: 6 });', verdict: 'PROVED' },
+    // Both totals can be too large to be exact, and the faster one gives the error.
+    { body: "await Promise.all([notes.sum('size'), tasks.sum('total')]);", verdict: 'UNKNOWN: more than one element of "Promise.all" throws, and the faster one gives the error (orders.ts:2)' },
     // A table is known by what it is.
     { body: 'await c.env.notes.insert({ size: 6 });', verdict: 'VIOLATED' },
     { body: "const { notes: same } = c.env; await same['insert']({ size: 6 });", verdict: 'VIOLATED' },
