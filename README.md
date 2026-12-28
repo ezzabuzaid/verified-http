@@ -119,7 +119,7 @@ flowchart TD
 1. A front end follows the handler on symbolic values[^3] and gives one path for each way through the code.
 2. For each path, the solver Z3 looks for a state and a request that break the invariant.
 3. The first front end (the executor, [src/check](src/check)) rewrites the code of the app and runs it; `npm run check` uses it, with the replay.
-4. The interpreter ([src/interpreter](src/interpreter), about 7,400 lines) reads the TypeScript tree instead, so Node.js runs no code of the app during the proof; today only the tests and `npm run compare:apps` use it.
+4. The interpreter ([src/interpreter](src/interpreter), about 7,600 lines) reads the TypeScript tree instead, so Node.js runs no code of the app during the proof; today only the tests and `npm run compare:apps` use it.
 5. The rule of doubt exists only in the interpreter: if it could not follow a part of an app, no route of that app is PROVED.
 
 ## What we learned
@@ -151,7 +151,7 @@ It needs Node.js 26, which runs the TypeScript files as they are. The numbers on
 | Command                             | What it does                                                           | How long        |
 | ----------------------------------- | ---------------------------------------------------------------------- | --------------- |
 | `npm run typecheck`                 | Checks the types                                                       | about 3 seconds |
-| `npm test`                          | Runs 3,119 tests: 3,101 pass, 0 fail, and 18 are `todo` (known gaps)   | about 3 minutes |
+| `npm test`                          | Runs 3,217 tests: 3,199 pass, 0 fail, and 18 are `todo` (known gaps)   | about 3 minutes |
 | `npm run check -- examples/shop.ts` | Checks one app; a number after the file sets the depth of the replay   | about 3 seconds |
 | `npm run compare:apps`              | Compares the two front ends, and sends real requests where they differ | about 1 minute  |
 | `npm run fuzz`                      | Runs three generators of random programs                               | about 3 minutes |
@@ -164,7 +164,7 @@ It needs Node.js 26, which runs the TypeScript files as they are. The numbers on
 - [x] `HTTPException` and `instanceof`
 - [x] `onError` and `notFound`
 - [x] Middleware of the app: `app.use`, several functions in a route, `next()`
-- [ ] Values that a middleware passes on: `c.set`, `c.get`, `c.var`
+- [x] Values that a middleware passes on: `c.set`, `c.get`, `c.var`
 - [ ] A random comparison with the real Hono as a tool of the repository
 - [ ] Sub-apps
 - [ ] The other answers of the context, such as `c.text` and `c.redirect`
