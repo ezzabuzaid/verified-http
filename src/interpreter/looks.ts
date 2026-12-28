@@ -56,7 +56,7 @@ function holdsError(value: unknown): boolean {
   while (waiting.length > 0) {
     const part = waiting.pop();
     if (typeof part !== 'object' || part === null || seen.has(part)) continue;
-    if (types.isNativeError(part)) return true;
+    if (Error.isError(part)) return true;
     seen.add(part);
     for (const each of partsOf(part)) waiting.push(each);
   }

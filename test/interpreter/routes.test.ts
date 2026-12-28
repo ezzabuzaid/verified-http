@@ -144,7 +144,7 @@ void test.each(
     { body: 'if (next === undefined) await wrong(c);', reason: 'the interpreter does not follow this use of the second value of a handler, which leads to the next handler' },
     { body: 'app.post;', reason: 'the interpreter does not follow this use of the app' },
     { body: "import('node:os');", reason: 'the interpreter does not read ImportKeyword' },
-    { body: "throw new HTTPException(409);", reason: 'the interpreter has no model for HTTPException, which comes from the library "hono/http-exception"' },
+    { body: 'throw new HTTPException(204);', reason: 'the interpreter follows new HTTPException() only with a known status from 200 to 599 that has a body, and it gets the number 204' },
   ],
   ({ body, reason }) =>
     test(`context: ${body} is refused`, async () => {

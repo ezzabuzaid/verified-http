@@ -1,4 +1,3 @@
-import { types } from 'node:util';
 import { isPlainDate, outsideOf } from '../check/contents.ts';
 import { executions, refuse } from '../check/execution.ts';
 import type { Execution } from '../check/execution.ts';
@@ -134,7 +133,7 @@ class ModuleState {
     while (waiting.length > 0) {
       const part = waiting.pop();
       // No such function makes an error. One that nobody told of has the words of JavaScript, and an object that is known here can be read.
-      if (typeof part !== 'object' || part === null || this.#objects.has(part) || isShared(part) || types.isNativeError(part) || !(outsideOf(part) === 'plain' || isPlainDate(part))) continue;
+      if (typeof part !== 'object' || part === null || this.#objects.has(part) || isShared(part) || Error.isError(part) || !(outsideOf(part) === 'plain' || isPlainDate(part))) continue;
       this.#objects.set(part, new StateObject(line));
       for (const each of partsOf(part)) waiting.push(each);
     }

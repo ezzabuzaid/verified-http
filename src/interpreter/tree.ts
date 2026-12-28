@@ -188,6 +188,13 @@ export interface In extends Located {
   readonly object: Expression;
 }
 
+/** `value instanceof type`. */
+export interface InstanceOf extends Located {
+  readonly kind: 'instanceof';
+  readonly value: Expression;
+  readonly type: Expression;
+}
+
 /** `await operand`. It stands only in the body of an async function. */
 export interface Await extends Located {
   readonly kind: 'await';
@@ -197,7 +204,7 @@ export interface Await extends Located {
 export type Expression =
   | Literal | Name | Binary | Logical | Unary | Conditional
   | List | ObjectLiteral | Member | Call | New | Present | Chain | Template | FunctionExpression
-  | Assignment | CompoundAssignment | LogicalAssignment | Update | Sequence | Delete | In | Await;
+  | Assignment | CompoundAssignment | LogicalAssignment | Update | Sequence | Delete | In | InstanceOf | Await;
 
 /** One target alone: a name, or in an assignment also a property. */
 export interface Single<Target> extends Located {

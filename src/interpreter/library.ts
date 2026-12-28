@@ -263,7 +263,7 @@ class HandOver {
     const known = this.#copies.get(value);
     if (known) return known;
     const item = moduleState.objectOf(value);
-    if (!item || types.isNativeError(value) || !(outsideOf(value) === 'plain' || isPlainDate(value))) return this.#refuse('an object that it cannot look into');
+    if (!item || Error.isError(value) || !(outsideOf(value) === 'plain' || isPlainDate(value))) return this.#refuse('an object that it cannot look into');
     item.givenTo(this.#called.name);
     return this.#copyOf(value);
   }

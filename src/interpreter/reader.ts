@@ -913,6 +913,7 @@ class Reader {
       if (logicalAssignment) return { kind: 'logical assignment', operator: logicalAssignment, target: this.#place(left), value: this.#expression(right), line };
       if (token === K.CommaToken) return { kind: 'sequence', first: this.#expression(left), second: this.#expression(right), line };
       if (token === K.InKeyword) return { kind: 'in', name: this.#expression(left), object: this.#expression(right), line };
+      if (token === K.InstanceOfKeyword) return { kind: 'instanceof', value: this.#expression(left), type: this.#expression(right), line };
       const logical = LOGICAL_OPERATORS.get(token);
       if (logical) {
         // JavaScript does not load such a file, and the parser of TypeScript does not say so.

@@ -1,6 +1,8 @@
 import { readFile, realpath } from 'node:fs/promises';
+import { findPackageJSON } from 'node:module';
 import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { HTTPException } from 'hono/http-exception';
 import { describeError } from '../check/ending.ts';
 import { refuse } from '../check/execution.ts';
 import { calls, Frame } from './calls.ts';
@@ -116,14 +118,29 @@ class LibraryModule implements Exporter {
   }
 }
 
-const frameworkBindings: ReadonlyMap<string, Binding> = new Map([...frameworkExports].map(([name, value]) => [name, new Fixed(() => value)]));
+/** A module whose values the interpreter knows itself, every one of them. */
+class KnownModule implements Exporter {
+  readonly #bindings: ReadonlyMap<string, Binding>;
+  readonly namespace: ModuleNamespace;
 
-/** The framework, whose values the interpreter knows itself. */
-const frameworkModule: Exporter = {
-  exported: (name) => frameworkBindings.get(name),
-  names: frameworkBindings.keys().toArray(),
-  namespace: new ModuleNamespace(frameworkBindings),
-};
+  constructor(exports: ReadonlyMap<string, unknown>) {
+    this.#bindings = new Map([...exports].map(([name, value]) => [name, new Fixed(() => value)]));
+    this.namespace = new ModuleNamespace(this.#bindings);
+  }
+
+  exported(name: string): Binding | undefined {
+    return this.#bindings.get(name);
+  }
+
+  get names(): Iterable<string> {
+    return this.#bindings.keys();
+  }
+}
+
+const frameworkModule = new KnownModule(frameworkExports);
+
+/** The packages that the interpreter knows as it knows the framework. The class is the real one, like the classes of errors of JavaScript. */
+const knownPackages: ReadonlyMap<string, KnownModule> = new Map([['hono/http-exception', new KnownModule(new Map([['HTTPException', HTTPException]]))]]);
 
 /** The file that an app imports the framework from. An app finds it by a path or through a link, and the interpreter never reads it. */
 const FRAMEWORK_FILE = await realpath(join(import.meta.dirname, '../index.ts'));
@@ -149,6 +166,33 @@ interface SourceFile {
 
 type Need = { readonly kind: 'file'; readonly file: SourceFile } | { readonly kind: 'library'; readonly specifier: string } | { readonly kind: 'framework' };
 
+/** The folder of the package that an import in a file finds. Node.js itself looks for it. */
+async function packageFolder({ specifier, line }: Request, from: string): Promise<string | undefined> {
+  let manifest: string | undefined;
+  try {
+    manifest = findPackageJSON(specifier, from);
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    if (code === 'ERR_MODULE_NOT_FOUND' || code === 'ERR_INVALID_MODULE_SPECIFIER') return undefined;
+    if (code === 'ERR_INVALID_PACKAGE_CONFIG') return refuse(`Node.js cannot read a package.json (${describeError(error)})${line.describe()}`);
+    throw error;
+  }
+  return manifest === undefined ? undefined : realpath(dirname(manifest));
+}
+
+/**
+ * The checker loads each library once, as this file finds it, and every file of the app gets that one. So every file that imports it must find the same package.
+ * @param name the file, as a reason names it
+ */
+async function assertSamePackage(request: Request, from: string, name: string): Promise<void> {
+  const { specifier, line } = request;
+  if (isOfNode(specifier)) return;
+  if (/^[#/\\]|:/.test(specifier)) refuse(`the interpreter does not load "${specifier}", which is no file of the app and no package${line.describe()}`);
+  const [found, own] = await Promise.all([packageFolder(request, from), packageFolder(request, import.meta.filename)]);
+  if (found === undefined || own === undefined) refuse(`the interpreter does not find the package of "${specifier}", or finds another one than the app does${line.describe()}`);
+  if (found !== own) refuse(`the file ${name} finds the package of "${specifier}" in ${found}, and the checker finds it in ${own}${line.describe()}`);
+}
+
 /** Reads the main file of an app and every file that it reaches. No code runs yet. */
 class SourceReader {
   readonly #files: AppFiles;
@@ -158,8 +202,8 @@ class SourceReader {
   readonly #ongoing: string[] = [];
   /** Each file after the files that it imports. JavaScript evaluates them in this order. */
   readonly order: SourceFile[] = [];
-  /** The libraries, in the order in which the files name them, with the file and the line of the first import. */
-  readonly libraries = new Map<string, { readonly from: string; readonly line: Line }>();
+  /** The first import of each library, in the order in which the files name them. */
+  readonly libraries = new Map<string, Request>();
 
   constructor(files: AppFiles, folder: string) {
     this.#files = files;
@@ -182,9 +226,11 @@ class SourceReader {
     return relative(this.#folder, path);
   }
 
-  async #needed({ specifier, line }: Request, from: string): Promise<Need> {
+  async #needed(request: Request, from: string): Promise<Need> {
+    const { specifier, line } = request;
     if (!/^\.\.?\//.test(specifier)) {
-      if (!this.libraries.has(specifier)) this.libraries.set(specifier, { from, line });
+      await assertSamePackage(request, from, this.#nameOf(from));
+      if (!this.libraries.has(specifier)) this.libraries.set(specifier, request);
       return { kind: 'library', specifier };
     }
     const url = new URL(specifier, pathToFileURL(from));
@@ -209,28 +255,11 @@ class SourceReader {
   }
 }
 
-/** The folder of a package, as Node.js finds it from a file: in the nearest `node_modules` above it. */
-async function packageFolder(name: string, from: string): Promise<string | undefined> {
-  for (let folder = dirname(from); ; folder = dirname(folder)) {
-    try {
-      return await realpath(join(folder, 'node_modules', name));
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
-    if (folder === dirname(folder)) return undefined;
-  }
-}
-
-/** Loads a library for real. An `import()` looks from this file and not from the app, so both must find the same package. */
-async function loadLibrary(specifier: string, from: string, line: Line): Promise<LibraryModule> {
-  if (!process.getBuiltinModule(specifier)) {
-    if (/^[#/\\]|:/.test(specifier)) refuse(`the interpreter does not load "${specifier}", which is no file of the app and no package${line.describe()}`);
-    const name = specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
-    const folder = await packageFolder(name, from);
-    if (folder === undefined || folder !== (await packageFolder(name, import.meta.filename))) {
-      refuse(`the interpreter does not find the package of "${specifier}", or finds another one than the app does${line.describe()}`);
-    }
-  }
+/** Loads a library for real. An `import()` looks from this file and not from the app, so `assertSamePackage` must hold for every file that imports it. */
+async function importLibrary({ specifier, line }: Request): Promise<Exporter> {
+  // Every file of the app finds the package of the checker, so the class is the one that the framework asks for.
+  const known = knownPackages.get(specifier);
+  if (known) return known;
   let exports: Readonly<Record<string, unknown>>;
   try {
     exports = await import(specifier);
@@ -369,7 +398,7 @@ export async function loadApp(path: string, files: AppFiles = diskFiles): Promis
   const reader = new SourceReader(files, dirname(main.path));
   const file = await reader.read(main);
   const libraries = new Map<string, Exporter>();
-  for (const [specifier, { from, line }] of reader.libraries) libraries.set(specifier, await loadLibrary(specifier, from, line));
+  for (const [specifier, request] of reader.libraries) libraries.set(specifier, await importLibrary(request));
 
   const modules = new Map<SourceFile, AppModule>();
   const found = (exporter: Exporter | undefined): Exporter => {

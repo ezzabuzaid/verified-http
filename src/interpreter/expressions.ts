@@ -6,6 +6,7 @@ import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { isAppFunction, makeFunctionOf } from './functions.ts';
 import { Foreign, outsideGlobal } from './library.ts';
+import { isInstance } from './instance-of.ts';
 import { callValue, construct, globalOf, methodOf } from './natives.ts';
 import type { Method } from './natives.ts';
 import { binary, binaryModel, isMissing, joined, unary, unaryModel } from './operators.ts';
@@ -114,6 +115,7 @@ function foreseeAny(expression: Expression, scope: Scope): Foreseen | undefined 
     case 'sequence':
     case 'delete':
     case 'in':
+    case 'instanceof':
     case 'await':
       return undefined;
   }
@@ -404,5 +406,7 @@ export function evaluatePending(expression: Expression, scope: Scope): unknown {
       const name = evaluate(expression.name, scope);
       return hasProperty(evaluate(expression.object, scope), name, expression.line);
     }
+    case 'instanceof':
+      return isInstance(evaluate(expression.value, scope), evaluate(expression.type, scope), expression.line);
   }
 }

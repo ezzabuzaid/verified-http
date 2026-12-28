@@ -11,6 +11,7 @@ import { Thrown } from './completion.ts';
 import { Answer, Context } from './context.ts';
 import { nextHandler } from './framework.ts';
 import { callHandler } from './functions.ts';
+import { isHttpException } from './http-exception.ts';
 import { readInput } from './input.ts';
 import type { InterpretedApp } from './interpreted-app.ts';
 import { moduleState } from './module-state.ts';
@@ -99,15 +100,21 @@ export class InterpretingRunner implements FrontEnd {
     return answer instanceof Answer ? answer : refuse(`the handler gives something else than the answer of c.json()${route.line.describe()}`);
   }
 
-  /** The status of the answer. The error handler of `defineApp` answers 500 for an error that nobody caught, and the host undoes the request. */
+  /**
+   * The status of the answer. For an error that nobody caught it is what the error handler of `defineApp` answers: the status of an `HTTPException`, and 500 for everything else.
+   * The host undoes a request with 500 or more.
+   */
   #statusOf(execution: Execution, answer: () => Answer): number {
     try {
       return answer().status;
     } catch (error) {
-      if (error instanceof Thrown) execution.failed(error.value);
-      else if (error instanceof Refusal) execution.failed(error);
-      else throw error;
-      return 500;
+      if (error instanceof Refusal) {
+        execution.failed(error);
+        return 500;
+      }
+      if (!(error instanceof Thrown)) throw error;
+      execution.failed(error.value);
+      return isHttpException(error.value) ? error.value.status : 500;
     } finally {
       execution.close();
     }

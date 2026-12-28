@@ -7,6 +7,7 @@ import { ages } from './ages.ts';
 import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { HostObject } from './host-object.ts';
+import { isHttpException } from './http-exception.ts';
 import { Foreign } from './library.ts';
 import { isIterator, LONGEST_LIST } from './looks.ts';
 import { moduleState } from './module-state.ts';
@@ -50,10 +51,11 @@ function receiverOf(value: unknown): Receiver {
   if (native) return { kind: 'native', holder: Object(value), name: native.name, functions: native.functions };
   if (typeof value !== 'object' || asSymbolic(value) || types.isProxy(value)) return { kind: 'closed' };
   if (isSymbolicRecord(value)) return { kind: 'record', record: value };
+  if (isHttpException(value)) return { kind: 'error', error: value };
   if (outsideOf(value) !== 'plain') return { kind: 'closed' };
   if (isList(value)) return { kind: 'list', list: value as unknown[] };
   if (isCollection(value)) return { kind: 'collection', collection: value };
-  if (types.isNativeError(value) && errorPrototypes.has(Reflect.getPrototypeOf(value)) && (ownObjects.has(value) || moduleState.objectOf(value))) return { kind: 'error', error: value };
+  if (Error.isError(value) && errorPrototypes.has(Reflect.getPrototypeOf(value)) && (ownObjects.has(value) || moduleState.objectOf(value))) return { kind: 'error', error: value };
   return isPlainObject(value) ? { kind: 'object', object: value } : { kind: 'closed' };
 }
 
@@ -139,9 +141,12 @@ function readingOf(object: unknown, key: unknown): Reading {
   }
 }
 
+/** What the interpreter reads of an `HTTPException`. Its `res` and its `getResponse()` are a real response, which the interpreter does not have. */
+const HTTP_EXCEPTION_NAMES: ReadonlySet<string> = new Set(['status', 'message', 'cause', 'name']);
+
 /** The stack of an error tells of the interpreter, and not of the app. An error that was made without a message has the empty one of its class. */
 function errorReading(error: Error, name: string): Reading | undefined {
-  if (name === 'stack') return undefined;
+  if (name === 'stack' || (isHttpException(error) && !HTTP_EXCEPTION_NAMES.has(name))) return undefined;
   if (name === 'name' || name === 'message') return ownReading(error, name) ?? { kind: 'value', value: error[name] };
   return ownOrAbsent(error, name);
 }

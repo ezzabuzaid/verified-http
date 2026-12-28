@@ -6,6 +6,7 @@ import { Foreign } from './library.ts';
 import { isTooLarge, partsOf } from './looks.ts';
 import { Pending } from './pending.ts';
 import { Rows } from './rows.ts';
+import { statusOf } from './status.ts';
 import { isTable } from './tables.ts';
 import type { Line } from './tree.ts';
 import { isPrimitive, kindOf } from './values.ts';
@@ -20,16 +21,6 @@ export class Answer extends HostObject {
     super('the answer of the request');
     this.status = status;
   }
-}
-
-/** A response with one of these has no body, and `c.json()` throws. */
-const WITHOUT_BODY: ReadonlySet<number> = new Set([204, 205, 304]);
-
-function statusOf(value: unknown, line: Line): number {
-  if (value === undefined) return 200;
-  // Outside this range `c.json()` throws too.
-  const isStatus = typeof value === 'number' && Number.isInteger(value) && value >= 200 && value <= 599 && !WITHOUT_BODY.has(value);
-  return isStatus ? value : refuse(`the interpreter follows c.json() only with a known status from 200 to 599 that has a body, and it gets ${kindOf(value)}${line.describe()}`);
 }
 
 /** The kind of a value that has no text in JSON, or whose text code of the app could make. */
@@ -104,9 +95,9 @@ export class Context extends HostObject {
 
   override call(key: string, values: readonly unknown[], line: Line): unknown {
     if (key !== 'json') return this.refuseName(key, line);
-    const [body, status, ...rest] = values;
+    const [body, status = 200, ...rest] = values;
     if (rest.length > 0) return refuse(`the interpreter does not follow the headers of c.json()${line.describe()}`);
     assertHasText(body, line);
-    return new Answer(statusOf(status, line));
+    return new Answer(statusOf(status, 'c.json()', line));
   }
 }

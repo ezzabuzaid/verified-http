@@ -1,13 +1,33 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test } from '@zukhruf/parameterized-test';
 import { Refusal } from '../../src/check/refusal.ts';
 import { loadApp } from '../../src/interpreter/modules.ts';
+import { proveApp } from '../../src/interpreter/prove-app.ts';
 import { startSmt } from '../../src/smt/smt.ts';
 import { SymbolicInteger } from '../../src/symbolic/symbolic-integer.ts';
 import { loadTexts, mainOf, statePathsOf } from './module-apps.ts';
+import { describeProof, HEAD } from './text-apps.ts';
+
+const REPOSITORY = join(import.meta.dirname, '../..');
+
+/** Proves an app on the disk that finds the packages of the check. Its folder is gone afterwards. The proof names that folder `<app>`. */
+async function proofOnDisk(files: Readonly<Record<string, string>>): Promise<ReturnType<typeof describeProof>> {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'module-code-')));
+  try {
+    await symlink(join(REPOSITORY, 'node_modules'), join(folder, 'node_modules'));
+    for (const [name, text] of Object.entries(files)) {
+      await mkdir(dirname(join(folder, name)), { recursive: true });
+      await writeFile(join(folder, name), text.replace('../../../../src/index.ts', relative(folder, join(REPOSITORY, 'src/index.ts'))));
+    }
+    const proof = describeProof(await proveApp(join(folder, 'main.ts')));
+    return typeof proof === 'string' ? proof.replaceAll(folder, '<app>') : proof;
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+}
 
 // It stands first, because no handler may have run in this process before it.
 void test('module code: a file can read the message of its own error', async () => {
@@ -98,11 +118,96 @@ void test('module code: an app with another copy of a package than the check has
     await mkdir(join(folder, 'node_modules/zod'), { recursive: true });
     await writeFile(join(folder, 'main.ts'), "import 'zod';");
 
-    await assert.rejects(loadApp(join(folder, 'main.ts')), new Refusal('the interpreter does not find the package of "zod", or finds another one than the app does (main.ts:1)'));
+    await assert.rejects(loadApp(join(folder, 'main.ts')), new Refusal(`the file main.ts finds the package of "zod" in ${join(folder, 'node_modules/zod')}, and the checker finds it in ${join(REPOSITORY, 'node_modules/zod')} (main.ts:1)`));
   } finally {
     await rm(folder, { recursive: true });
   }
 });
+
+/** An app of two files that both import `HTTPException`. */
+const exceptionApp = {
+  'main.ts': [
+    HEAD,
+    "import { HTTPException } from 'hono/http-exception'; import { conflict, broken } from './errors/errors.ts';",
+    "app.post('/undo', async (c: any) => { await wrong(c); try { throw broken(); } catch (error) { if (error instanceof HTTPException) return c.json({}, error.status); return c.json({}); } });",
+    "app.post('/conflict', async (c: any) => { await wrong(c); throw conflict(); });",
+  ].join('\n'),
+  'errors/errors.ts': "import { HTTPException } from 'hono/http-exception'; export const conflict = () => new HTTPException(409); export const broken = () => new HTTPException(503);",
+};
+
+/** An app of two files that both import `zod`. */
+const schemaApp = {
+  'main.ts': `${HEAD}\nimport { body } from './lib/body.ts'; app.post('/a', input(body), async (c: any) => { await c.env.tasks.insert({ total: 5, done: c.req.valid('json').size }); return c.json({}); });`,
+  'lib/body.ts': "import * as z from 'zod'; export const body = z.object({ size: z.int32().min(0).max(5) });",
+};
+
+/** Another hono, whose class is not the one of the framework. */
+const otherHono = {
+  'package.json': JSON.stringify({ name: 'hono', type: 'module', exports: { './http-exception': './http-exception.js' } }),
+  'http-exception.js': 'export class HTTPException extends Error { constructor(status) { super(); this.status = status; } }',
+};
+
+/** Another zod, which lets every number through. */
+const otherZod = {
+  'package.json': JSON.stringify({ name: 'zod', type: 'module', exports: './index.js' }),
+  'index.js': 'const any = { min: () => any, max: () => any }; export const int32 = () => any; export const object = () => ({ safeParse: (data) => ({ success: true, data }) });',
+};
+
+function inFolder(folder: string, files: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`${folder}/${name}`, text]));
+}
+
+// The main file finds the package of the check, and the second file finds another one. A real request uses both.
+void test.each(
+  [
+    { what: 'a hono below it', files: { ...exceptionApp, ...inFolder('errors/node_modules/hono', otherHono) }, specifier: 'hono/http-exception', file: 'errors/errors.ts', other: 'errors/node_modules/hono', own: 'hono' },
+    { what: 'a zod below it', files: { ...schemaApp, ...inFolder('lib/node_modules/zod', otherZod) }, specifier: 'zod', file: 'lib/body.ts', other: 'lib/node_modules/zod', own: 'zod' },
+    // In a package, Node.js finds the package itself by its own name.
+    { what: 'the hono that it is a part of', files: { ...exceptionApp, ...inFolder('errors', otherHono) }, specifier: 'hono/http-exception', file: 'errors/errors.ts', other: 'errors', own: 'hono' },
+  ],
+  ({ what, files, specifier, file, other, own }) =>
+    test(`module code: a second file that finds ${what} makes the whole app UNKNOWN`, async () => {
+      const proof = await proofOnDisk(files);
+
+      assert.equal(proof, `the file ${file} finds the package of "${specifier}" in <app>/${other}, and the checker finds it in ${join(REPOSITORY, 'node_modules', own)} (${file.split('/')[1]}:1)`);
+    }),
+);
+
+void test.each(
+  [
+    { specifier: 'hono/http-exception', files: exceptionApp, labels: { 'POST /undo': 'PROVED', 'POST /conflict': 'VIOLATED' } },
+    { specifier: 'zod', files: schemaApp, labels: { 'POST /a': 'PROVED' } },
+  ],
+  ({ specifier, files, labels }) =>
+    test(`module code: an app whose two files find the same package of "${specifier}" is followed`, async () => {
+      const proof = await proofOnDisk(files);
+
+      assert.deepEqual(proof, labels);
+    }),
+);
+
+// Node.js passes over each of these and takes the zod of the check.
+void test.each(
+  [
+    { what: 'a file where a package would be', files: { 'lib/node_modules/zod': '' } },
+    { what: 'a package of the same name without "exports"', files: { 'lib/package.json': JSON.stringify({ name: 'zod' }) } },
+    { what: 'a package of the same name whose "exports" is false', files: { 'lib/package.json': JSON.stringify({ name: 'zod', exports: false }) } },
+  ],
+  ({ what, files }) =>
+    test(`module code: an app with ${what} finds the package of the check and is followed`, async () => {
+      const proof = await proofOnDisk({ ...schemaApp, ...files });
+
+      assert.deepEqual(proof, { 'POST /a': 'PROVED' });
+    }),
+);
+
+void test.each(['', '{ "name": ', '[1]'], (manifest) =>
+  test(`module code: an app whose package.json is ${JSON.stringify(manifest)} is UNKNOWN, because Node.js does not load it`, async () => {
+    const proof = await proofOnDisk({ ...schemaApp, 'lib/package.json': manifest });
+
+    assert.equal(proof, 'Node.js cannot read a package.json (Error: Invalid package config <app>/lib/package.json.) (body.ts:1)');
+  }),
+);
 
 void test('module code: a list that a library got can still be read in a request', async () => {
   const smt = await startSmt();
@@ -131,6 +236,7 @@ void test.each(
     { code: "import * as z from 'zod';\nconst box = { make: z.string }; box.make();", reason: `${fromLibrary('zod.string')} (main.ts:2)` },
     { code: "\nimport { missing } from 'node:util';", reason: '"node:util" has no export "missing" (main.ts:2)' },
     { code: "import 'no-such-package';", reason: 'the interpreter does not find the package of "no-such-package", or finds another one than the app does (main.ts:1)' },
+    { code: "import '@zod';", reason: 'the interpreter does not find the package of "@zod", or finds another one than the app does (main.ts:1)' },
     { code: "import '#internal';", reason: 'the interpreter does not load "#internal", which is no file of the app and no package (main.ts:1)' },
     { code: "import '/etc/hosts';", reason: 'the interpreter does not load "/etc/hosts", which is no file of the app and no package (main.ts:1)' },
     { code: "import 'data:text/javascript,1';", reason: 'the interpreter does not load "data:text/javascript,1", which is no file of the app and no package (main.ts:1)' },

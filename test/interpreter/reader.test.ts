@@ -115,7 +115,7 @@ void test.each(
 // Each body has one thing that the reader does not know, on line 3.
 void test.each(
   [
-    ...['**', '&', '|', '^', '<<', '>>', '>>>', '**=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', 'instanceof'].map((operator) => ({ body: `return v ${operator} 1;`, what: `the operator "${operator}"` })),
+    ...['**', '&', '|', '^', '<<', '>>', '>>>', '**=', '&=', '|=', '^=', '<<=', '>>=', '>>>='].map((operator) => ({ body: `return v ${operator} 1;`, what: `the operator "${operator}"` })),
     { body: 'return ~v;', what: 'the operator "~"' },
     // The reader reads each side, also the one that never runs.
     { body: 'return false && v?.a(~v);', what: 'the operator "~"' },
@@ -245,22 +245,65 @@ void test('reader: the types of an app change nothing about its tree', () => {
   assert.deepEqual(readHandler(handlerOf(typed), 'orders.ts'), readHandler(handlerOf(plain), 'orders.ts'));
 });
 
+/** Whether a text is the module name in the one import of `node:module` that is allowed: modules.ts asks Node.js which package a file finds, and that runs no code. */
+function asksForPackages(file: string, { parent }: ts.StringLiteralLike): boolean {
+  return file === 'modules.ts' && ts.isImportDeclaration(parent) && parent.importClause?.getText() === '{ findPackageJSON }';
+}
+
+/** Each way in a file of the interpreter to run text as code, to load a module at run time, or to get TypeScript. */
+function waysToCode(file: string, text: string): readonly string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && ['eval', 'Function'].includes(node.text)) found.push(`${file} uses ${node.text}`);
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) found.push(`${file} imports at run time`);
+    if (ts.isStringLiteralLike(node) && /^(node:)?(vm|module)$/.test(node.text) && !(node.text === 'node:module' && asksForPackages(file, node))) found.push(`${file} names ${node.text}`);
+    if (ts.isStringLiteralLike(node) && node.text === 'typescript') found.push(`${file} imports typescript`);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true));
+  return found;
+}
+
 void test('interpreter: only the reader imports typescript, only modules.ts loads a library, and no file runs text as code', async () => {
   const folder = join(import.meta.dirname, '../../src/interpreter');
   const files = await Array.fromAsync(glob('**/*.ts', { cwd: folder }));
-  const found: string[] = [];
 
-  for (const file of files) {
-    const source = ts.createSourceFile(file, await readFile(join(folder, file), 'utf8'), ts.ScriptTarget.ESNext, true);
-    const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && ['eval', 'Function'].includes(node.text)) found.push(`${file} uses ${node.text}`);
-      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) found.push(`${file} imports at run time`);
-      if (ts.isStringLiteralLike(node) && /^(node:)?(vm|module)$/.test(node.text)) found.push(`${file} names ${node.text}`);
-      if (ts.isStringLiteralLike(node) && node.text === 'typescript') found.push(`${file} imports typescript`);
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-  }
+  const found = await Promise.all(files.map(async (file) => waysToCode(file, await readFile(join(folder, file), 'utf8'))));
 
-  assert.deepEqual(found.toSorted(), ['modules.ts imports at run time', 'reader.ts imports typescript']);
+  assert.deepEqual(found.flat().toSorted(), ['modules.ts imports at run time', 'reader.ts imports typescript']);
 });
+
+void test.each(
+  [
+    { file: 'modules.ts', text: "import { findPackageJSON } from 'node:module';", found: [] },
+    { file: 'calls.ts', text: "import { findPackageJSON } from 'node:module';", found: ['calls.ts names node:module'] },
+    { file: 'modules.ts', text: "import { findPackageJSON } from 'module';", found: ['modules.ts names module'] },
+    { file: 'modules.ts', text: "import { findPackageJSON } from 'node:vm';", found: ['modules.ts names node:vm'] },
+    { file: 'modules.ts', text: "import { runInThisContext } from 'vm';", found: ['modules.ts names vm'] },
+    ...[
+      "import module from 'node:module';",
+      "import module, { findPackageJSON } from 'node:module';",
+      "import * as module from 'node:module';",
+      "import { createRequire } from 'node:module';",
+      "import { register } from 'node:module';",
+      "import { registerHooks } from 'node:module';",
+      "import { Module } from 'node:module';",
+      "import { findPackageJSON, createRequire } from 'node:module';",
+      "import { createRequire as findPackageJSON } from 'node:module';",
+      "import 'node:module';",
+      "import module = require('node:module');",
+      "export { createRequire } from 'node:module';",
+      "export * from 'node:module';",
+      "const module = require('node:module');",
+      "const module = process.getBuiltinModule('node:module');",
+      'const module = process.getBuiltinModule(`node:module`);',
+    ].map((text) => ({ file: 'modules.ts', text, found: ['modules.ts names node:module'] })),
+    { file: 'modules.ts', text: "const module = await import('node:module');", found: ['modules.ts imports at run time', 'modules.ts names node:module'] },
+    { file: 'modules.ts', text: "eval('1');", found: ['modules.ts uses eval'] },
+    { file: 'modules.ts', text: "new Function('return 1');", found: ['modules.ts uses Function'] },
+  ],
+  ({ file, text, found }) =>
+    test(`interpreter: the rule about code gives ${found.length} findings for ${JSON.stringify(text)} in ${file}`, () => {
+      assert.deepEqual(waysToCode(file, text), found);
+    }),
+);

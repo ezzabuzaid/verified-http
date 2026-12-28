@@ -1,3 +1,5 @@
+import { HTTPException } from 'hono/http-exception';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { appErrors } from '../check/app-errors.ts';
 import { isList, isPlainDate } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
@@ -23,7 +25,8 @@ import type { CallbackFunction, ModelledFunction, NativeFunction, Reading, RunFu
 import { binary, joined, sameValue, unary, unaryModel } from './operators.ts';
 import { outsideValues } from './outside-values.ts';
 import { holdsPending, Pending } from './pending.ts';
-import { changeModuleObject, changeObject, elementsOf, inheritedMethod, propertyName } from './properties.ts';
+import { changeModuleObject, changeObject, elementsOf, entriesOf, inheritedMethod, propertyName } from './properties.ts';
+import { statusOf } from './status.ts';
 import { isTable, storeMethod } from './tables.ts';
 import type { Line } from './tree.ts';
 import { conditionOf, isPrimitive, kindOf, truth, use } from './values.ts';
@@ -133,9 +136,10 @@ export function callValue(called: unknown, receiver: unknown, values: readonly u
   return native && { value: callNative(native, receiver, values, line) };
 }
 
-/** `new called(…)`. Gives nothing for a class that is not in the table. */
+/** `new called(…)`. Gives nothing for a class that is not in the table and is not `HTTPException`. */
 export function construct(called: unknown, values: readonly unknown[], line: Line): Given | undefined {
   if (called instanceof Foreign) return { value: called.construct(values, line) };
+  if (called === HTTPException) return { value: makeHttpException(values, line) };
   const native = nativeTable.constructed(called);
   return native && { value: callNative(native, undefined, values, line, true) };
 }
@@ -246,6 +250,26 @@ function makeDate(values: readonly unknown[], line: Line): unknown {
   const date: unknown = Reflect.construct(Date, [value]);
   ages.made(date, line);
   return date;
+}
+
+/** The words of an `HTTPException`. JavaScript makes a text of them, and an exception without any reads as the empty text. */
+function wordsOf(message: unknown, line: Line): string {
+  if (message === undefined) return '';
+  return isPrimitive(message) ? String(message) : refuse(`the interpreter follows the message of new HTTPException() only when it is a known text or number, and it gets ${kindOf(message)}${line.describe()}`);
+}
+
+/** `new HTTPException(status, { message, cause })`. The real constructor only keeps what it gets. */
+function makeHttpException([status = 500, options, ...rest]: readonly unknown[], line: Line): HTTPException {
+  if (rest.length > 0) return refuse(`the interpreter follows new HTTPException() only with a status and options${line.describe()}`);
+  const known = statusOf(status, 'new HTTPException()', line);
+  const given = new Map(entriesOf(options, line));
+  for (const name of given.keys()) if (name !== 'message' && name !== 'cause') refuse(`the interpreter does not follow the option "${name}" of new HTTPException()${line.describe()}`);
+  // The type of the package leaves out the statuses that have no name, such as 499, and its code takes them.
+  const exception = new HTTPException(known as ContentfulStatusCode, { message: wordsOf(given.get('message'), line), cause: given.get('cause') });
+  ages.made(exception, line);
+  // A `throw` of it is the intent of the app.
+  appErrors.made(exception);
+  return exception;
 }
 
 /** What the callback of a list function may give, as the function reads it. */
