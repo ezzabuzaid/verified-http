@@ -110,12 +110,10 @@ flowchart TD
   front -->|"cannot follow the code"| unknown["UNKNOWN"]
   paths --> solver{"Z3: can the invariant break?"}
   solver -->|"no answer"| unknown
-  solver -->|"yes"| violated["VIOLATED"]
+  solver -->|"yes"| violated["VIOLATED, then the replay on SQLite: real requests, or NOT REACHED"]
   solver -->|"no"| doubt{"Rule of doubt: whole app followed?"}
   doubt -->|"no"| unknown
   doubt -->|"yes"| proved["PROVED"]
-  violated --> replay["Replay on SQLite"]
-  replay --> requests["Real requests, or NOT REACHED"]
 ```
 
 1. A front end follows the handler on symbolic values[^3] and gives one path for each way through the code.
