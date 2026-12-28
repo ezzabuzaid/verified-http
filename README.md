@@ -119,7 +119,7 @@ flowchart TD
 1. A front end follows the handler on symbolic values[^3] and gives one path for each way through the code.
 2. For each path, the solver Z3 looks for a state and a request that break the invariant.
 3. The first front end (the executor, [src/check](src/check)) rewrites the code of the app and runs it; `npm run check` uses it, with the replay.
-4. The interpreter ([src/interpreter](src/interpreter), about 7,600 lines) reads the TypeScript tree instead, so Node.js runs no code of the app during the proof; today only the tests and `npm run compare:apps` use it.
+4. The interpreter ([src/interpreter](src/interpreter), about 7,500 lines) reads the TypeScript tree instead, so Node.js runs no code of the app during the proof; today only the tests and `npm run compare:apps` use it.
 5. The rule of doubt exists only in the interpreter: if it could not follow a part of an app, no route of that app is PROVED.
 
 ## What we learned
