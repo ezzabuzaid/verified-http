@@ -12,7 +12,7 @@ export interface Reading {
   readonly invariants: Readonly<Record<string, AnyInvariant>>;
 }
 
-/** A front end that a comparison can run on the apps and on the census. The interpreter reads no app yet, so it is only a `CensusSide`. */
+/** A front end that proves an app which `AppFile` loaded, and that a comparison can also run on the census. The interpreter loads no app: it reads the file itself, so `labelInterpretedApp` runs it on the apps, and for the census it is a `CensusSide`. */
 export interface Side extends Pick<CensusSide, 'loader'> {
   /** @param file the path of the file of the app */
   read(smt: Smt, app: LoadedApp, file: string): Reading;

@@ -1,16 +1,8 @@
-import { fork } from 'node:child_process';
-import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { Verdict } from '../../src/check/verdict.ts';
-import { runAll } from '../compare/tasks.ts';
-
-type VerdictLabel = Verdict['label'];
-
-/** What the interpreter says about an app. A place is a route and an invariant, such as `POST /tasks / done within total`. */
-export type InterpreterLabels =
-  | { readonly kind: 'unknown app'; readonly reason: string }
-  | { readonly kind: 'proved app'; readonly labels: readonly (readonly [place: string, label: VerdictLabel])[] };
+import { sortOf as sortOfLabels } from '../compare/differences.ts';
+import type { VerdictLabel } from '../compare/labels.ts';
+import { measureApp } from '../compare/measured-app.ts';
 
 const root = join(import.meta.dirname, '../..');
 
@@ -18,7 +10,7 @@ const root = join(import.meta.dirname, '../..');
 const GROUPS = {
   /** The routes are simple, and the interpreter follows the code of the module. */
   A: [
-    'examples/shop', 'examples/orders', 'examples/sessions', 'examples/tasks', 'examples/ledger', 'clamps', 'cubes', 'field-names', 'filter-arguments', 'filter-effects', 'full-log', 'impossible-paths', 'invariant-calls', 'invariant-effect',
+    'examples/shop', 'examples/orders', 'examples/sessions', 'examples/tasks', 'examples/ledger', 'examples/gaps', 'clamps', 'cubes', 'field-names', 'filter-arguments', 'filter-effects', 'full-log', 'impossible-paths', 'invariant-calls', 'invariant-effect',
     'invariants-that-catch', 'invariants-that-throw', 'lists', 'needed-invariant', 'one-condition', 'property-names', 'quoted-texts', 'real-reads', 'recursion', 'right-side', 'rows-read-twice', 'store-refused-rows', 'unreadable-invariants',
   ],
   /** The same, but a function has something that the reader refuses. */
@@ -47,11 +39,9 @@ export interface Line {
   readonly executor: VerdictLabel;
 }
 
-/** How the interpreter's label stands to the one of the executor. */
-export function sortOf({ interpreter, executor }: Line): 'the same' | 'stricter' | 'follows more' | 'contradicting' {
-  if (interpreter === executor) return 'the same';
-  if (interpreter === 'UNKNOWN') return 'stricter';
-  return executor === 'UNKNOWN' ? 'follows more' : 'contradicting';
+/** The group of a line, as `npm run compare:apps` has it: the executor is the first, and the interpreter the second. */
+export function sortOfLine({ name }: ConformanceApp, { place, interpreter, executor }: Line): ReturnType<typeof sortOfLabels> {
+  return sortOfLabels(executor, interpreter, executorFaults.get(name)?.includes(place));
 }
 
 /**
@@ -61,11 +51,14 @@ export function sortOf({ interpreter, executor }: Line): 'the same' | 'stricter'
 export const executorFaults: ReadonlyMap<string, readonly string[]> = new Map([
   // `||=` takes an unknown 0 for true (#11514, a todo of test/hidden-bugs.test.ts).
   ['hidden-bugs.ts', ['POST /behind-or-assign / the done part never passes the total']],
+  // The rewriter leaves `switch` and `typeof` as they are, so they see the object that stands for an unknown value (#11514, todos of test/gaps.test.ts).
+  // No `case` is equal to that object, so the write behind `case 'open'` is never run. Its `typeof` is not 'number', so the route always ends before the write.
+  ['gaps.ts', ['POST /behind-switch / the done part never passes the total', 'POST /behind-typeof / the done part never passes the total']],
 ]);
 
 /** The contradictions of an app that nobody explained. */
-export function unexplained({ name }: ConformanceApp, lines: readonly Line[]): readonly Line[] {
-  return lines.filter((line) => sortOf(line) === 'contradicting' && !(line.interpreter === 'VIOLATED' && executorFaults.get(name)?.includes(line.place)));
+export function unexplained(app: ConformanceApp, lines: readonly Line[]): readonly Line[] {
+  return lines.filter((line) => sortOfLine(app, line) === 'contradicting');
 }
 
 const HEADER ='# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.';
@@ -88,42 +81,21 @@ export class Conformance {
   }
 }
 
-async function interpreterLabels(file: string): Promise<InterpreterLabels> {
-  const child = fork(join(import.meta.dirname, 'conformance-part.ts'), [file], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
-  const exited = once(child, 'exit').then(([code, signal]): never => {
-    throw new Error(`the interpreter ended with ${signal ?? `the code ${code}`} on ${file}`);
-  });
-  const [labels]: InterpreterLabels[] = await Promise.race([once(child, 'message'), exited]);
-  // The loser of the race fails when the process ends, and that is no error then.
-  exited.catch(() => {});
-  if (!labels) throw new TypeError(`the interpreter sent nothing for ${file}`);
-  return labels;
-}
-
 function isVerdictLabel(label: string): label is VerdictLabel {
   return label === 'PROVED' || label === 'VIOLATED' || label === 'UNKNOWN';
 }
 
-async function executorLabels({ name, file }: ConformanceApp): Promise<readonly (readonly [string, VerdictLabel])[]> {
-  const [part] = await runAll([['executor', 'app', file]]);
-  if (part?.kind !== 'app') throw new TypeError(`the executor gives no verdict for ${name}`);
-  return part.labels.map(([place, label]) => [place.slice(name.length + 1), isVerdictLabel(label) ? label : failLabel(label)]);
-}
-
-function failLabel(label: string): never {
-  throw new TypeError(`"${label}" is no label of a verdict`);
-}
-
-/** Proves an app with both front ends. It fails when the interpreter knows other routes than Hono does, because a route that nobody lists has no verdict. */
-export async function measure(app: ConformanceApp): Promise<Conformance> {
-  const [interpreted, executed] = await Promise.all([interpreterLabels(app.file), executorLabels(app)]);
-  if (interpreted.kind === 'unknown app') {
-    return new Conformance(executed.map(([place, executor]) => ({ place, interpreter: 'UNKNOWN', executor })), interpreted.reason);
-  }
-  const own = new Map(interpreted.labels);
-  const places = executed.map(([place]) => place);
-  if (own.size !== places.length || !places.every((place) => own.has(place))) throw new Error(`the interpreter lists other routes of ${app.name} than Hono does: ${[...own.keys()].join('; ')} and ${places.join('; ')}`);
-  return new Conformance(executed.map(([place, executor]) => ({ place, interpreter: own.get(place) ?? failLabel('none'), executor })), undefined);
+/** Proves an app with both front ends, as `npm run compare:apps` does. */
+export async function measure({ name, file }: ConformanceApp): Promise<Conformance> {
+  const { executor, interpreter, reason } = await measureApp(file);
+  if (executor.kind !== 'app' || interpreter.kind !== 'app') throw new TypeError(`a front end gives no verdict for ${name}`);
+  const own = new Map(interpreter.labels);
+  const lines = executor.labels.map(([place, label]): Line => {
+    const interpreted = own.get(place);
+    if (!interpreted) throw new TypeError(`the interpreter gives no label for ${place}`);
+    return { place: place.slice(name.length + 1), interpreter: interpreted, executor: label };
+  });
+  return new Conformance(lines, reason);
 }
 
 export function expectationPath({ name }: ConformanceApp): string {

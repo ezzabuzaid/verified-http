@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@zukhruf/parameterized-test';
 import { GaveUp } from '../src/check/ending.ts';
@@ -13,10 +19,15 @@ import { snippets } from './census/snippet.ts';
 import type { Snippet } from './census/snippet.ts';
 import { SnippetLoader } from './census/snippet-loader.ts';
 import type { Handler } from './census/snippet-loader.ts';
+import { compareApps } from './compare/compared-apps.ts';
 import { Differences } from './compare/differences.ts';
 import { labelApp, labelGroup } from './compare/labels.ts';
+import type { ProvedLabels } from './compare/labels.ts';
+import { measureApp } from './compare/measured-app.ts';
+import { sendRealRequests } from './compare/real-requests.ts';
 import { executor } from './compare/side.ts';
 import type { Side } from './compare/side.ts';
+import { conformanceApps, expectedLines } from './interpreter/conformance.ts';
 
 const file = join(import.meta.dirname, 'apps/unreadable-invariants.ts');
 
@@ -141,4 +152,128 @@ void test('compare: an app that fails as a whole on both sides is no difference,
 
   assert.match(differences.describe(), /^both give no verdict for the whole app: bare-hono\.ts$/m);
   assert.equal(differences.exitCode, 0);
+});
+
+void test('compare: a contradiction that a test names as a fault of the first has a heading of its own, and only when the first says PROVED', () => {
+  const part = (labels: readonly (readonly [string, 'PROVED' | 'VIOLATED'])[]) => ({ kind: 'group', name: 'one', labels }) as const;
+
+  const differences = new Differences([part([['named', 'PROVED'], ['turned', 'VIOLATED']])], [part([['named', 'VIOLATED'], ['turned', 'PROVED']])], new Set(['named', 'turned']));
+
+  assert.deepEqual(differences.describe().split('\n').slice(0, 4), [
+    'the two contradict:',
+    '  turned: the first gives VIOLATED, the second gives PROVED',
+    'a known fault of the first:',
+    '  named: the first gives PROVED, the second gives VIOLATED',
+  ]);
+});
+
+/** The interpreter gives no verdict that is wrong here, so the test changes one of its labels. */
+function relabelled(labels: ProvedLabels, changed: string, label: 'PROVED' | 'VIOLATED'): ProvedLabels {
+  return { ...labels, labels: labels.labels.map(([place, own]) => [place, place === changed ? label : own]) };
+}
+
+void test('compare: the interpreter on whole apps has the four groups, and real requests judge each verdict that no label of the executor can check', async () => {
+  const twice = join(import.meta.dirname, 'apps/rows-read-twice.ts');
+  const bare = join(import.meta.dirname, 'apps/bare-hono.ts');
+  const { executor: first, interpreter } = await measureApp(twice);
+  assert.ok(interpreter.kind === 'app');
+  const second = relabelled(interpreter, 'rows-read-twice.ts POST /tasks / the done part never passes the total', 'VIOLATED');
+
+  const { text, exitCode } = await compareApps([
+    { file: twice, first, second },
+    { file: bare, first: await labelApp(executor, bare), second: { kind: 'app', name: 'bare-hono.ts', routes: 1, labels: [['bare-hono.ts POST /tasks / a total is at most 500', 'PROVED']], requests: [] } },
+  ]);
+
+  const invariant = 'the done part never passes the total';
+  assert.deepEqual(text.split('\n').filter((line) => !line.startsWith('  rows-read-twice.ts: ')), [
+    'the second is stricter:',
+    `  rows-read-twice.ts POST /right/where-again / ${invariant}: the first gives PROVED, the second gives UNKNOWN`,
+    'the second is looser:',
+    '  bare-hono.ts POST /tasks / a total is at most 500: the first gives NO VERDICT, the second gives PROVED',
+    'the two contradict:',
+    `  rows-read-twice.ts POST /tasks / ${invariant}: the first gives PROVED, the second gives VIOLATED`,
+    'the second follows more:',
+    `  rows-read-twice.ts POST /bug/some-before-a-loop / ${invariant}: the first gives UNKNOWN, the second gives VIOLATED`,
+    'the second is stricter: 1',
+    'the second is looser: 1',
+    'the two contradict: 1',
+    'the second follows more: 1',
+    'compared: apps 1, routes 4, verdicts of a route and an invariant 4, pairs of the census 0',
+    'what real requests do in each app where the second follows more:',
+    `  not reached: rows-read-twice.ts POST /tasks / ${invariant}`,
+    `  broken: rows-read-twice.ts POST /bug/some-before-a-loop / ${invariant}: POST /bug/some-before-a-loop {}`,
+    'sent to:',
+    'FALSE PROVED: 0',
+  ]);
+  assert.equal(exitCode, 1);
+});
+
+/** A front end that finds no path through any route, so the prover has nothing against one and says PROVED. */
+const alwaysProves: Side = {
+  read: (smt, app, path) => ({ ...executor.read(smt, app, path), frontEnd: { paths: async function* () {} } }),
+  loader: executor.loader,
+};
+
+void test('compare: real requests find each wrong PROVED, also one that needs two requests or another clock, and a route that never ends stops only itself', async () => {
+  const app = join(import.meta.dirname, 'compare/apps/broken-proof.ts');
+
+  const { text, exitCode } = await compareApps([{ file: app, first: await labelApp(executor, app), second: await labelApp(alwaysProves, app) }]);
+
+  const judged = text.split('\n').filter((line) => /^ {2}(FALSE PROVED|broken|not broken|not reached): /.test(line) || line.startsWith('FALSE'));
+  assert.deepEqual(judged, [
+    '  FALSE PROVED: broken-proof.ts POST /bug / done within total: POST /tasks {"total":0}, then POST /bug {"id":1,"amount":0}',
+    '  not broken: broken-proof.ts POST /right / done within total',
+    '  FALSE PROVED: broken-proof.ts POST /bug/early / done within total: POST /bug/early {}, with the clock at 1970-01-01T00:00:00.000Z',
+    '  not broken: broken-proof.ts POST /spin / done within total: the route never ended, so it was stopped',
+    'FALSE PROVED: 2',
+  ]);
+  assert.equal(exitCode, 1);
+});
+
+void test('compare: the app that gets the real requests can write no file and call no server', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'verified-http-'));
+  let calls = 0;
+  const server = createServer((_request, response) => {
+    calls += 1;
+    response.end();
+  }).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address !== null && typeof address === 'object');
+    const written = join(folder, 'written.txt');
+
+    const run = await sendRealRequests(join(import.meta.dirname, 'compare/apps/reaches-outside.ts'), [
+      { method: 'POST', path: '/write', bodies: [{ path: written }] },
+      { method: 'POST', path: '/call', bodies: [{ url: `http://127.0.0.1:${address.port}/` }] },
+      { method: 'POST', path: '/inside', bodies: [{}] },
+    ]);
+
+    assert.deepEqual([...run.broken], [['POST /inside / done within total', 'POST /inside {}']]);
+    assert.equal(existsSync(written), false);
+    assert.equal(calls, 0);
+  } finally {
+    server.close();
+    await rm(folder, { recursive: true });
+  }
+});
+
+void test('compare: `npm run compare:apps` prints the differences that the expectation files of the conformance run hold', async () => {
+  const names = ['clamps.ts', 'invariant-calls.ts', 'rows-read-twice.ts'];
+  const expected = await Promise.all(
+    names.map(async (name) => {
+      const app = conformanceApps.find((each) => each.name === name);
+      assert.ok(app);
+      const lines = await expectedLines(app);
+      const routes = new Set(lines.map(({ place }) => place.split(' / ')[0])).size;
+      const side = (frontEnd: 'executor' | 'interpreter') => ({ kind: 'app', name, routes, labels: lines.map((line) => [`${name} ${line.place}`, line[frontEnd]] as const) }) as const;
+      return { first: side('executor'), second: side('interpreter') };
+    }),
+  );
+  const differences = new Differences(expected.map(({ first }) => first), expected.map(({ second }) => second));
+
+  const { stdout, status } = spawnSync(process.execPath, [join(import.meta.dirname, 'compare/compare-apps.ts'), ...names], { encoding: 'utf8' });
+
+  assert.equal(stdout.split('\nwhat real requests do')[0], differences.describe());
+  assert.equal(status, 0);
 });

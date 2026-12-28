@@ -33,36 +33,40 @@ const STANCES: Readonly<Record<Given, Stance>> = {
  * - stricter: the second gives up, or it is right where the first is SILENT.
  * - looser: a fault of the second. It is SILENT or broken, or it gives a verdict where the first says that the whole app failed.
  * - contradicting: both followed the code, to different verdicts.
- * - following more: the first gave up. It is no fault in the census, because the judge itself checks each pair that is FOLLOWED.
+ * - following more: the first gave up. It is no fault in the census, because the judge itself checks each pair that is FOLLOWED. In an app real requests check it (real-requests.ts).
+ * - known fault of the first: a contradiction at a place that a test names, because real requests break there what the first calls PROVED.
  */
-type Sort = 'stricter' | 'looser' | 'contradicting' | 'following more';
+type Sort = 'stricter' | 'looser' | 'contradicting' | 'following more' | 'known fault of the first';
 
-/** The group of two labels that are not the same. */
-function sortOf(first: Stance, second: Stance): Sort {
-  if (second === 'wrong' || second === 'broken') return 'looser';
-  if (second !== 'followed' || first === 'wrong') return 'stricter';
-  if (first === 'followed') return 'contradicting';
-  return first === 'nothing' ? 'looser' : 'following more';
+/**
+ * The group of two labels for one place.
+ * @param isKnownFault whether a test shows that the first is wrong here when it says PROVED
+ */
+export function sortOf(first: Given, second: Given, isKnownFault = false): Sort | 'the same' {
+  if (first === second) return 'the same';
+  const [left, right] = [STANCES[first], STANCES[second]];
+  if (right === 'wrong' || right === 'broken') return 'looser';
+  if (right !== 'followed' || left === 'wrong') return 'stricter';
+  if (left === 'followed') return isKnownFault && first === 'PROVED' && second === 'VIOLATED' ? 'known fault of the first' : 'contradicting';
+  return left === 'nothing' ? 'looser' : 'following more';
 }
 
 /** The two front ends say something else about the same place. */
 class Difference {
-  readonly #place: string;
+  readonly place: string;
+  readonly second: Given;
+  readonly sort: Sort | 'the same';
   readonly #first: Given;
-  readonly #second: Given;
 
-  constructor(place: string, first: Given, second: Given) {
-    this.#place = place;
+  constructor(place: string, first: Given, second: Given, isKnownFault: boolean) {
+    this.place = place;
+    this.second = second;
+    this.sort = sortOf(first, second, isKnownFault);
     this.#first = first;
-    this.#second = second;
-  }
-
-  get sort(): Sort {
-    return sortOf(STANCES[this.#first], STANCES[this.#second]);
   }
 
   describe(): string {
-    return `${this.#place}: the first gives ${this.#first}, the second gives ${this.#second}`;
+    return `${this.place}: the first gives ${this.#first}, the second gives ${this.second}`;
   }
 }
 
@@ -84,14 +88,17 @@ export class Differences {
   readonly #second: readonly Part[];
   readonly #differences: readonly Difference[];
 
-  /** Both lists are about the same apps and groups. */
-  constructor(first: readonly Part[], second: readonly Part[]) {
+  /**
+   * Both lists are about the same apps and groups.
+   * @param knownFaults the places where a test shows that the first is wrong when it says PROVED
+   */
+  constructor(first: readonly Part[], second: readonly Part[], knownFaults: ReadonlySet<string> = new Set()) {
     this.#first = first;
     this.#second = second;
     const [left, right] = [byPlace(first), byPlace(second)];
     this.#differences = [...new Set([...left.keys(), ...right.keys()])]
       .filter((place) => left.get(place) !== right.get(place))
-      .map((place) => new Difference(place, left.get(place) ?? 'NO VERDICT', right.get(place) ?? 'NO VERDICT'));
+      .map((place) => new Difference(place, left.get(place) ?? 'NO VERDICT', right.get(place) ?? 'NO VERDICT', knownFaults.has(place)));
   }
 
   get exitCode(): 0 | 1 {
@@ -114,6 +121,10 @@ export class Differences {
     return this.#ofSort('following more');
   }
 
+  get knownFaults(): readonly Difference[] {
+    return this.#ofSort('known fault of the first');
+  }
+
   #ofSort(sort: Sort): readonly Difference[] {
     return this.#differences.filter((difference) => difference.sort === sort);
   }
@@ -124,6 +135,7 @@ export class Differences {
       { title: 'the second is looser', found: this.looser },
       { title: 'the two contradict', found: this.contradicting },
       { title: 'the second follows more', found: this.followingMore },
+      ...(this.knownFaults.length > 0 ? [{ title: 'a known fault of the first', found: this.knownFaults }] : []),
     ];
     const listed = sorts.filter(({ found }) => found.length > 0).flatMap(({ title, found }) => [`${title}:`, ...found.map((difference) => `  ${difference.describe()}`)]);
     return [...listed, ...sorts.map(({ title, found }) => `${title}: ${found.length}`), ...this.#totals()].join('\n');

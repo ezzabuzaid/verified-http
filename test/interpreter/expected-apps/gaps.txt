@@ -1,0 +1,8 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+VIOLATED | PROVED   | POST /behind-switch / the done part never passes the total
+VIOLATED | PROVED   | POST /behind-typeof / the done part never passes the total
+VIOLATED | UNKNOWN  | POST /behind-boolean / the done part never passes the total
+VIOLATED | UNKNOWN  | POST /behind-set / the done part never passes the total
+VIOLATED | UNKNOWN  | POST /behind-includes / the done part never passes the total
+UNKNOWN  | PROVED   | POST /behind-module-state / the done part never passes the total
