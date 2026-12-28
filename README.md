@@ -137,8 +137,9 @@ flowchart TD
 > [!CAUTION]
 > `npm run check` still runs the first front end (the executor), which has no rule of doubt and known false PROVED verdicts. Nothing stops you from serving an app that has a VIOLATED or UNKNOWN route.
 
-- In the interpreter, middleware, sub-apps and error handlers make the whole app UNKNOWN. Error handlers are in work.
+- In the interpreter, middleware and sub-apps make the whole app UNKNOWN.
 - Only the JSON body is symbolic. A handler that reads the path, the query or a header is UNKNOWN.
+- `input()` in the example is a stand-in. The request side that the framework will use is `validate()` of `@sdk-it/hono`, with `c.var.input` in the handler.
 - A handler that waits for another service, a file or a timer is UNKNOWN.
 - A table has eight methods: `get`, `insert`, `update`, `delete`, `where`, `some`, `sum` and `count`. An invariant can use `every`, `some`, `has`, `sum` and `count`.
 
@@ -149,7 +150,7 @@ It needs Node.js 26, which runs the TypeScript files as they are. The numbers on
 | Command                             | What it does                                                           | How long        |
 | ----------------------------------- | ---------------------------------------------------------------------- | --------------- |
 | `npm run typecheck`                 | Checks the types                                                       | about 3 seconds |
-| `npm test`                          | Runs 2,738 tests: 2,720 pass, 0 fail, and 18 are `todo` (known gaps)   | about 3 minutes |
+| `npm test`                          | Runs 2,875 tests: 2,857 pass, 0 fail, and 18 are `todo` (known gaps)   | about 3 minutes |
 | `npm run check -- examples/shop.ts` | Checks one app; a number after the file sets the depth of the replay   | about 3 seconds |
 | `npm run compare:apps`              | Compares the two front ends, and sends real requests where they differ | about 1 minute  |
 | `npm run fuzz`                      | Runs three generators of random programs                               | about 3 minutes |
@@ -160,16 +161,16 @@ It needs Node.js 26, which runs the TypeScript files as they are. The numbers on
 - [x] The interpreter for handlers, tables, loops over rows, async code and whole apps
 - [x] The comparison of both front ends with real requests
 - [x] `HTTPException` and `instanceof`
-- [ ] `onError` and `notFound` (in work)
+- [x] `onError` and `notFound`
 - [ ] Middleware
 - [ ] Sub-apps
 - [ ] The other answers of the context, such as `c.text` and `c.redirect`
 - [ ] The rest of the rules of the model, such as one open store call at a time and optional fields of a body
 - [ ] The switch: delete the first front end (the executor), and run the replay in a locked worker thread
-- [ ] Path, query and headers as symbolic input
+- [ ] `validate()` of `@sdk-it/hono` in place of `input()`, with path, query and headers as symbolic input
 - [ ] Outside services with stand-ins
 - [ ] A host that locks JavaScript's built-ins while it serves
-- [ ] Contracts for routes, and a gate where UNKNOWN fails the build
+- [ ] Contracts for routes, and a gate inside `tsc`: a route that is not PROVED is a type error with its counterexample
 
 [^1]: An invariant is a rule about the data that must hold after every request, such as "every order belongs to a customer".
 
