@@ -123,12 +123,10 @@ void test.each(
   [
     { files: { 'main.ts': '\nexport class A {}' }, reason: 'the interpreter does not read ClassDeclaration (main.ts:2)' },
     { files: { 'main.ts': '\nenum A { B }' }, reason: 'the interpreter does not read EnumDeclaration (main.ts:2). Use a union of literals, or an object with "as const"' },
-    { files: { 'main.ts': 'export async function f() {\nenum A { B } }' }, reason: 'the interpreter does not read EnumDeclaration (main.ts:2). Use a union of literals, or an object with "as const"' },
     { files: { 'main.ts': 'namespace A { export const b = 1; }' }, reason: 'the interpreter does not read ModuleDeclaration (main.ts:1)' },
     { files: { 'main.ts': "import a = require('zod');" }, reason: 'the interpreter does not read ImportEqualsDeclaration (main.ts:1)' },
     { files: { 'main.ts': 'const a = 1; export = a;' }, reason: 'the interpreter does not read the part "isExportEquals" of ExportAssignment (main.ts:1)' },
     { files: { 'main.ts': "const a = require('zod');" }, reason: 'the interpreter does not know the name "require" (main.ts:1)' },
-    { files: { 'main.ts': "export const f = async () => import('./other.ts');" }, reason: 'the interpreter does not read ImportKeyword (main.ts:1)' },
     { files: { 'main.ts': 'const a = import.meta.url;' }, reason: 'the interpreter does not read MetaProperty (main.ts:1)' },
     { files: { 'main.ts': 'const a = await 1;' }, reason: 'an "await" stands outside the body of an async function (main.ts:1)' },
     { files: { 'main.ts': "import a from './a.json' with { type: 'json' };" }, reason: 'the interpreter does not read the part "assertClause" and the part "attributes" of ImportDeclaration (main.ts:1)' },
@@ -156,6 +154,32 @@ void test.each(
       await assert.rejects(loadTexts(files), new Refusal(reason));
     }),
 );
+
+// The rest of the file is followed, and the app knows of the function, because nobody can say what it does.
+void test.each(
+  [
+    { code: 'export async function f() {\nenum A { B } }', reason: 'the interpreter does not read EnumDeclaration (main.ts:2). Use a union of literals, or an object with "as const"' },
+    { code: "export const f = async () => import('./other.ts');", reason: 'the interpreter does not read ImportKeyword (main.ts:1)' },
+    { code: 'export const f = () => {\nclass A {} };', reason: 'the interpreter does not read ClassDeclaration (main.ts:2)' },
+    { code: 'export const f = (a = /x/) => a;', reason: 'the interpreter does not read RegularExpressionLiteral (main.ts:1)' },
+    { code: 'export const f = () => { const g = async () => { var a = 1; };\nreturn g(); };', reason: 'the interpreter does not read the declaration "var a = 1" (main.ts:1)' },
+    { code: 'export const f = () => { if (true) { const a = 1; let a = 2; } };', reason: 'the name "a" is declared twice in one block (main.ts:1)' },
+  ],
+  ({ code, reason }) =>
+    test(`modules: ${JSON.stringify(code)} costs only the function that has it`, async () => {
+      const smt = await startSmt();
+
+      const app = await loadTexts({ 'main.ts': `${code}\nexport const a = 1;` });
+
+      assert.equal(app.exported('a'), 1);
+      assert.deepEqual(app.unread.map((each) => each.reason), [reason]);
+      assert.deepEqual(statePathsOf(smt, app, 'f').map(({ ending }) => ending), [`refuses: ${reason}`]);
+    }),
+);
+
+void test('modules: a function that is not read refuses the whole app when the code of a file calls it', async () => {
+  await assert.rejects(loadTexts({ 'main.ts': 'const f = () => { class A {} };\nf();' }), new Refusal('the interpreter does not read ClassDeclaration (main.ts:1)'));
+});
 
 void test('modules: the same variable that comes through two stars is one variable', async () => {
   const app = await loadTexts({

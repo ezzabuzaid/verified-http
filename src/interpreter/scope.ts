@@ -15,10 +15,13 @@ export interface Binding {
 
 const CONSTANT = 'Assignment to constant variable.';
 
+/** What an assignment to a variable does. For a variable that is `never assigned` the reader saw that no code of its file has one, and no other code can. */
+export type VariableKind = 'constant' | 'never assigned' | 'variable';
+
 /** One variable. Everything that sees the variable shares its cell. */
 export class Cell implements Binding {
   readonly #name: string;
-  readonly #isConst: boolean;
+  readonly #kind: VariableKind;
   readonly #line: Line;
   readonly #madeAt = ages.next();
   /** What the paths of a handler say of the variable, when the code of a module made it. */
@@ -26,9 +29,9 @@ export class Cell implements Binding {
   /** Nothing until the declaration ran. A variable that holds `undefined` has a content. */
   #content: { readonly value: unknown } | undefined;
 
-  constructor(name: string, isConst: boolean, line: Line) {
+  constructor(name: string, kind: VariableKind, line: Line) {
     this.#name = name;
-    this.#isConst = isConst;
+    this.#kind = kind;
     this.#line = line;
     this.#state = moduleState.newVariable(name, line);
   }
@@ -46,21 +49,22 @@ export class Cell implements Binding {
   /** A read before the declaration ran is an error of the app, with the words of JavaScript. */
   read(): unknown {
     const { value } = this.#ready();
-    if (this.#state) moduleState.read(this.#isConst ? undefined : this.#state, value);
+    if (this.#state) moduleState.read(this.#kind === 'variable' ? this.#state : undefined, value);
     return value;
   }
 
   /** An assignment. It fails before the declaration ran, and always for a constant, as in JavaScript. */
   write(value: unknown, line: Line): void {
     this.#ready();
-    if (this.#isConst) throw new Thrown(new TypeError(CONSTANT));
+    if (this.#kind === 'constant') throw new Thrown(new TypeError(CONSTANT));
+    if (this.#kind === 'never assigned') throw new TypeError(`the reader did not see an assignment to "${this.#name}"${line.describe()}`);
     calls.change(this.#madeAt, `the variable "${this.#name}"`, line, this.#state);
     this.initialize(value);
   }
 
   /** A variable of its own that starts with what this one holds now. */
   copy(): Cell {
-    const copy = new Cell(this.#name, this.#isConst, this.#line);
+    const copy = new Cell(this.#name, this.#kind, this.#line);
     copy.#content = this.#content;
     return copy;
   }
@@ -118,8 +122,8 @@ export class Scope {
   }
 
   /** Makes a variable that has no value yet. @param line where its declaration stands */
-  declare(name: string, line: Line, isConst = false): void {
-    this.#cells.set(name, new Cell(name, isConst, line));
+  declare(name: string, line: Line, kind: VariableKind = 'variable'): void {
+    this.#cells.set(name, new Cell(name, kind, line));
   }
 
   import(name: string, exported: Binding): void {

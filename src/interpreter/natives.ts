@@ -13,6 +13,7 @@ import { isFullStack } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
+import { HostObject } from './host-object.ts';
 import { Foreign } from './library.ts';
 import { isIterator, list, LONGEST_LIST, MOST_PARTS, plainCall } from './looks.ts';
 import type { Obstacle } from './looks.ts';
@@ -104,6 +105,7 @@ export type Method = (values: readonly unknown[], line: Line) => unknown;
 /** The method of JavaScript that `object[name](…)` calls, when the interpreter has a meaning for it. */
 export function methodOf(object: unknown, name: unknown): Method | undefined {
   if (object instanceof Foreign) return (values, line) => object.callMethod(propertyName(name, line), values, line);
+  if (object instanceof HostObject) return (values, line) => object.call(propertyName(name, line), values, line);
   const own = unknownMethod(object, name);
   if (own) {
     return (_values, line) => {

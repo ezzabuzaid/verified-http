@@ -4,9 +4,10 @@ import { callHandler } from '../../src/interpreter/functions.ts';
 import { moduleState } from '../../src/interpreter/module-state.ts';
 import type { StateItem } from '../../src/interpreter/module-state.ts';
 import { loadApp } from '../../src/interpreter/modules.ts';
-import type { App, AppFiles } from '../../src/interpreter/modules.ts';
+import type { App } from '../../src/interpreter/modules.ts';
 import type { Smt } from '../../src/smt/smt.ts';
 import { followPaths } from './paths.ts';
+import { TextFiles } from './text-files.ts';
 
 type RealModule = Readonly<Record<string, (...values: unknown[]) => unknown>>;
 
@@ -22,15 +23,8 @@ export async function realModule(app: string): Promise<RealModule> {
 
 /** Loads an app whose files stand in a test. `main.ts` is the first one. */
 export function loadTexts(files: Readonly<Record<string, string>>): Promise<App> {
-  const folder = join(import.meta.dirname, 'apps/in-memory');
-  const texts: AppFiles = {
-    open: async (path) => {
-      const source = files[path.slice(folder.length + 1)];
-      if (source === undefined) throw Object.assign(new Error(`no file ${path}`), { code: 'ENOENT' });
-      return { path, source };
-    },
-  };
-  return loadApp(join(folder, 'main.ts'), texts);
+  const texts = new TextFiles(files);
+  return loadApp(texts.main, texts);
 }
 
 /** What a handler gives in one run. A refusal, or an error of the app as `Thrown`, leaves it. */

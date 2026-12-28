@@ -1,0 +1,16 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /right/tasks / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/listed / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/listed / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/throws / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/throws-of-hono / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /bug/own-code / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/max / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/status / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/status-in-an-object / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/native-filter / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/push-in-a-filter / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/push-in-a-loop / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/callback / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/rows / the done part never passes the total
+VIOLATED | UNKNOWN  | POST /bug/chain-over-lines / the done part never passes the total

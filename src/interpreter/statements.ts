@@ -23,9 +23,9 @@ function declareAll(statements: readonly Statement[], scope: Scope): void {
   for (const statement of statements) {
     if (statement.kind === 'declaration') {
       const names = statement.variables.flatMap(({ pattern }) => namesIn(pattern));
-      for (const { name, line } of names) scope.declare(name, line, statement.isConst);
+      for (const { name, line } of names) scope.declare(name, line, statement.isConst ? 'constant' : 'variable');
     }
-    if (statement.kind === 'function declaration') scope.declare(statement.name, statement.line);
+    if (statement.kind === 'function declaration') scope.declare(statement.name, statement.line, statement.isAssigned ? 'variable' : 'never assigned');
   }
   // A function can be called above its declaration.
   for (const statement of statements) if (statement.kind === 'function declaration') scope.initialize(statement.name, makeFunction(statement.function, scope));
@@ -101,7 +101,7 @@ function sourceScope(target: LoopTarget, scope: Scope): Scope {
 
 function scopeOfTurn({ isConst, pattern }: Extract<LoopTarget, { kind: 'declared' }>, scope: Scope): Scope {
   const turn = new Scope(scope);
-  for (const { name, line } of namesIn(pattern)) turn.declare(name, line, isConst);
+  for (const { name, line } of namesIn(pattern)) turn.declare(name, line, isConst ? 'constant' : 'variable');
   return turn;
 }
 
@@ -190,6 +190,7 @@ function executeCatch({ pattern, body }: Catch, { value }: Thrown, scope: Scope)
 
 function executeTry({ body, handler, last }: Try, scope: Scope): Completion {
   let outcome = outcomeOf(() => execute(body, scope));
+  if (outcome instanceof Thrown) calls.caught(outcome, body.line);
   if (handler && outcome instanceof Thrown) {
     const thrown = outcome;
     outcome = outcomeOf(() => executeCatch(handler, thrown, scope));

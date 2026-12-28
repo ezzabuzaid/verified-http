@@ -278,6 +278,8 @@ export interface ExpressionStatement extends Located {
 export interface FunctionDeclaration extends Located {
   readonly kind: 'function declaration';
   readonly name: string;
+  /** Whether some code of the file can put another value into the variable of the function. */
+  readonly isAssigned: boolean;
   readonly function: FunctionTree;
 }
 
@@ -373,13 +375,26 @@ export type Statement =
   | Declaration | FunctionDeclaration | Return | Block | ExpressionStatement | If
   | While | For | ForEach | Jump | Labelled | Switch | Throw | Try | Empty;
 
-export interface FunctionTree extends Located {
+/** A function with something in it that the reader does not know. A file can have a function that no request reaches, so only a call of it is refused. */
+export interface UnreadFunction extends Located {
+  readonly kind: 'unread';
+  /** What the reader does not know, with its line. */
+  readonly reason: string;
+}
+
+/** A function that the reader knows from its parameters to its end. */
+export interface ReadFunction extends Located {
+  readonly kind: 'read';
   readonly isAsync: boolean;
   readonly parameters: readonly PatternPart<Name>[];
   /** What takes the values after the last parameter: `...rest`. */
   readonly rest: Pattern<Name> | undefined;
+  /** The names of parameters that some code of the file can assign. */
+  readonly assigned: ReadonlySet<string>;
   readonly body: Block;
 }
+
+export type FunctionTree = ReadFunction | UnreadFunction;
 
 /** Another file or a library that a file needs, as it stands behind `from`. */
 export interface Request extends Located {
@@ -435,4 +450,6 @@ export interface ModuleTree extends Located {
   readonly imports: readonly Import[];
   readonly exports: readonly Export[];
   readonly statements: readonly Statement[];
+  /** Every function of the file that the reader could not read, also one inside another function. */
+  readonly unread: readonly UnreadFunction[];
 }

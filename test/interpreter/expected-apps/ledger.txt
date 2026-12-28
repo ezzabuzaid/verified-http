@@ -1,0 +1,11 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+PROVED   | PROVED   | POST /invoices / a decimal invoice: paid plus due is the amount
+PROVED   | PROVED   | POST /invoices / a bill in cents: paid plus due is the amount
+VIOLATED | VIOLATED | POST /invoices/pay / a decimal invoice: paid plus due is the amount
+PROVED   | PROVED   | POST /invoices/pay / a bill in cents: paid plus due is the amount
+PROVED   | PROVED   | POST /bills / a decimal invoice: paid plus due is the amount
+PROVED   | PROVED   | POST /bills / a bill in cents: paid plus due is the amount
+PROVED   | PROVED   | POST /bills/pay / a decimal invoice: paid plus due is the amount
+PROVED   | PROVED   | POST /bills/pay / a bill in cents: paid plus due is the amount
+UNKNOWN  | UNKNOWN  | POST /bills/weight / a decimal invoice: paid plus due is the amount
+UNKNOWN  | UNKNOWN  | POST /bills/weight / a bill in cents: paid plus due is the amount

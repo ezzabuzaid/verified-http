@@ -1,0 +1,5 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+PROVED   | PROVED   | POST /sessions / a session ends after it starts
+PROVED   | PROVED   | POST /sessions/extend / a session ends after it starts
+PROVED   | PROVED   | POST /sessions/shorten / a session ends after it starts
+VIOLATED | VIOLATED | POST /sessions/shorten-buggy / a session ends after it starts

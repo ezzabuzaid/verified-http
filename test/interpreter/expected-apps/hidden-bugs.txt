@@ -1,0 +1,18 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-text-method / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-number-method / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-spread-text / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-structured-clone / the done part never passes the total
+VIOLATED | VIOLATED | POST /behind-filter / the done part never passes the total
+VIOLATED | VIOLATED | POST /behind-some / the done part never passes the total
+VIOLATED | PROVED   | POST /behind-or-assign / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-is-integer / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-to-string / the done part never passes the total
+UNKNOWN  | PROVED   | POST /behind-object-spread / the done part never passes the total
+UNKNOWN  | PROVED   | POST /behind-instanceof / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-zod / the done part never passes the total
+VIOLATED | UNKNOWN  | POST /behind-date-alias / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /behind-performance-now / the done part never passes the total
+VIOLATED | VIOLATED | POST /behind-dollar-parameter / the done part never passes the total

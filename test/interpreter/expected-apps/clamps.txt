@@ -1,0 +1,4 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+PROVED   | PROVED   | POST /clamp-4 / the done part never passes the total
+PROVED   | PROVED   | POST /clamp-5 / the done part never passes the total
+PROVED   | PROVED   | POST /clamp-6 / the done part never passes the total

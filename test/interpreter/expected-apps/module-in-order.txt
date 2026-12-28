@@ -1,0 +1,5 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "Promise.withResolvers" (module-in-order.ts:22)
+UNKNOWN  | PROVED   | POST /notes / no note has a negative size
+UNKNOWN  | UNKNOWN  | POST /notes/with-a-mail / no note has a negative size
+UNKNOWN  | UNKNOWN  | POST /notes/with-a-late-mail / no note has a negative size

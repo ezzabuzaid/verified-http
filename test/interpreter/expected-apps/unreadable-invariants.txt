@@ -1,0 +1,9 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+PROVED   | PROVED   | POST /tasks / plain
+UNKNOWN  | UNKNOWN  | POST /tasks / with Math.abs
+UNKNOWN  | UNKNOWN  | POST /tasks / with a catch
+UNKNOWN  | UNKNOWN  | POST /tasks / with the length of a text
+VIOLATED | VIOLATED | POST /bug / plain
+UNKNOWN  | UNKNOWN  | POST /bug / with Math.abs
+UNKNOWN  | UNKNOWN  | POST /bug / with a catch
+UNKNOWN  | UNKNOWN  | POST /bug / with the length of a text

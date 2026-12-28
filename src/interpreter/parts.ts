@@ -1,5 +1,10 @@
-import { refuse } from '../check/execution.ts';
+import { Refusal } from '../check/refusal.ts';
 import type { Line } from './tree.ts';
+
+/** Stops at code that the reader does not know. No code of the app runs while a file is read, so no run has to hear of it, and the reader can go on behind a function that it could not read. */
+export function refuse(reason: string): never {
+  throw new Refusal(reason);
+}
 
 /** What the parser knows about its nodes. */
 export interface Syntax<AnyNode> {

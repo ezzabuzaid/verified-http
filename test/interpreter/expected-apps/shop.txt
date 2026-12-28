@@ -1,0 +1,15 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+PROVED   | PROVED   | POST /customers / every order belongs to a customer
+PROVED   | PROVED   | POST /customers / what a customer spent is the total of their orders
+PROVED   | PROVED   | POST /orders / every order belongs to a customer
+PROVED   | PROVED   | POST /orders / what a customer spent is the total of their orders
+VIOLATED | VIOLATED | POST /orders-buggy / every order belongs to a customer
+PROVED   | PROVED   | POST /orders-buggy / what a customer spent is the total of their orders
+PROVED   | PROVED   | POST /orders/cancel / every order belongs to a customer
+PROVED   | PROVED   | POST /orders/cancel / what a customer spent is the total of their orders
+PROVED   | PROVED   | POST /orders/cancel-buggy / every order belongs to a customer
+VIOLATED | VIOLATED | POST /orders/cancel-buggy / what a customer spent is the total of their orders
+PROVED   | PROVED   | POST /customers/delete / every order belongs to a customer
+PROVED   | PROVED   | POST /customers/delete / what a customer spent is the total of their orders
+VIOLATED | VIOLATED | POST /customers/delete-buggy / every order belongs to a customer
+PROVED   | PROVED   | POST /customers/delete-buggy / what a customer spent is the total of their orders

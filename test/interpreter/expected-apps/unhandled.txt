@@ -1,0 +1,7 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "new Promise" (unhandled.ts:22)
+UNKNOWN  | PROVED   | POST /carts / what a cart spent is its total
+UNKNOWN  | UNKNOWN  | POST /late-write / what a cart spent is its total
+UNKNOWN  | UNKNOWN  | POST /failing-log / what a cart spent is its total
+UNKNOWN  | VIOLATED | POST /late-write-after-5-ms / what a cart spent is its total
+UNKNOWN  | PROVED   | POST /handled / what a cart spent is its total

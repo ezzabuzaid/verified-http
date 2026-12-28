@@ -1,0 +1,29 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not read ClassDeclaration (filter-writes.ts:152)
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/counter / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/step / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/logical / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/pattern / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/pattern-with-a-default / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/loop-variable / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/loop-key / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/property / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/element / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/delete / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/helper / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/caught / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/getter / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/class-field / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/where / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/worker / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/insert / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/update / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/table-delete / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/update-in-a-loop / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/push / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/local / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/local-that-changes / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/pure-helper / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/handler / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /right/handler-bug / the done part never passes the total

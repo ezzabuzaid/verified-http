@@ -1,0 +1,7 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "on" of the app (get-routes.ts:40)
+UNKNOWN  | PROVED   | GET /visits/first / the done part never passes the total
+UNKNOWN  | PROVED   | GET /visits/start / the done part never passes the total
+UNKNOWN  | VIOLATED | GET /visits/finish-first-buggy / the done part never passes the total
+UNKNOWN  | PROVED   | GET /visits/with-a-schema / the done part never passes the total
+UNKNOWN  | PROVED   | HEAD /visits/first / the done part never passes the total

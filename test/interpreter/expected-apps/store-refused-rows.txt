@@ -1,0 +1,26 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/middle / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/large / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/rethrow-for-some / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/rethrow-for-some / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/rethrow-for-some-partial / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/return-for-others / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/throw-after-caught / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/flag-on-the-other-side / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/swallow-first / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/swallow-first / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/rethrow-at-both-ends / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/rethrow-at-both-ends / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/decided-before-the-refusal / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/decided-before-the-refusal / the done part never passes the total
+VIOLATED | VIOLATED | POST /bug/refused-again-for-some / the done part never passes the total
+UNKNOWN  | PROVED   | POST /right/refused-again-for-some / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/small-row-ends-the-loop / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug/swallow-then-insert / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/try-around-accepted / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/insert-then-throw / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/throw-when-gone / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/clock-after-the-loop / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/swallow-one-write / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /right/filter-throws-500 / the done part never passes the total

@@ -6,6 +6,7 @@ import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
 import { ages } from './ages.ts';
 import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
+import { HostObject } from './host-object.ts';
 import { Foreign } from './library.ts';
 import { isIterator, LONGEST_LIST } from './looks.ts';
 import { moduleState } from './module-state.ts';
@@ -172,6 +173,7 @@ function ownOrAbsent(holder: object, name: string): Reading | undefined {
 /** The value of `object[key]`. */
 export function readProperty(object: unknown, key: unknown, line: Line): unknown {
   if (object instanceof Foreign) return object.property(propertyName(key, line), line);
+  if (object instanceof HostObject) return object.read(propertyName(key, line), line);
   use(object, line);
   use(key, line);
   const reading = readingOf(object, key);
@@ -215,7 +217,8 @@ export function changeModuleObject(object: unknown, line: Line): void {
  * An object that the interpreter cannot look into can have one too.
  */
 export function assertNotThenable(value: unknown, line: Line): void {
-  if (typeof value !== 'object' || value === null || asSymbolic(value) || nativeTable.holder(value)) return;
+  // Neither the context of a request nor its answer has a `then`.
+  if (typeof value !== 'object' || value === null || asSymbolic(value) || nativeTable.holder(value) || value instanceof HostObject) return;
   const outside = outsideOf(value);
   if (outside === 'unknown value' || isPlainDate(value) || isIterator(value) || value instanceof Rows) return;
   if (outside !== 'plain') refuse(`the interpreter does not know whether ${describe(value)} is a promise${line.describe()}`);
@@ -335,12 +338,12 @@ export function elementsOf(value: unknown, line: Line): Iterator<unknown, undefi
   use(value, line);
   const receiver = receiverOf(value);
   if (receiver.kind === 'list') return elementsOfList(receiver.list);
-  if (receiver.kind === 'primitive' && typeof receiver.value === 'string') return stepsOf(receiver.value);
-  if (receiver.kind === 'collection') return stepsOf(receiver.collection);
+  if (receiver.kind === 'primitive' && typeof receiver.value === 'string') return stepsOf(receiver.value, line);
+  if (receiver.kind === 'collection') return stepsOf(receiver.collection, line);
   if (isIterator(value)) {
     // Each step moves the iterator on, and whoever takes the next one sees that.
     changeObject(value, line);
-    return stepsOf(value);
+    return stepsOf(value, line);
   }
   return refuse(`the interpreter does not go through the elements of ${describe(value)}${line.describe()}`);
 }
@@ -350,9 +353,12 @@ function* elementsOfList(list: readonly unknown[]): Generator<unknown, undefined
   return undefined;
 }
 
-/** What JavaScript itself gives step by step. */
-function* stepsOf(steps: Iterable<unknown>): Generator<unknown, undefined> {
-  yield* steps;
+/** What JavaScript itself gives step by step. A step of a map or of `entries()` makes a new pair, and a pair that the code of a module gets belongs to the module. */
+function* stepsOf(steps: Iterable<unknown>, line: Line): Generator<unknown, undefined> {
+  for (const step of steps) {
+    moduleState.madeInside([step], line, (value) => nativeTable.holder(value) !== undefined);
+    yield step;
+  }
   return undefined;
 }
 

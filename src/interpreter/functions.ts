@@ -8,7 +8,7 @@ import { assertNotThenable, makeList } from './properties.ts';
 import { Scope } from './scope.ts';
 import { executeAll } from './statements.ts';
 import { namesIn } from './tree.ts';
-import type { FunctionExpression, FunctionTree } from './tree.ts';
+import type { FunctionExpression, FunctionTree, ReadFunction } from './tree.ts';
 
 /** A function of the app. It is a real function, so JavaScript and the store can call it too. */
 export type AppFunction = (...values: unknown[]) => unknown;
@@ -22,10 +22,15 @@ interface Closure {
 /** Each function of the app, with what it runs. */
 const appFunctions = new WeakMap<object, Closure>();
 
-function bindParameters({ parameters, rest, line }: FunctionTree, values: readonly unknown[], scope: Scope): void {
+/** The function as the reader knows it. One that it could not read is refused here, because the code needs it now. */
+export function assertRead(tree: FunctionTree): ReadFunction {
+  return tree.kind === 'unread' ? refuse(tree.reason) : tree;
+}
+
+function bindParameters({ parameters, rest, assigned, line }: ReadFunction, values: readonly unknown[], scope: Scope): void {
   // Every parameter is there from the start, so a default that reads a later one fails as in JavaScript.
   const patterns = [...parameters.map(({ pattern }) => pattern), ...(rest ? [rest] : [])];
-  for (const each of patterns.flatMap(namesIn)) scope.declare(each.name, each.line);
+  for (const each of patterns.flatMap(namesIn)) scope.declare(each.name, each.line, assigned.has(each.name) ? 'variable' : 'never assigned');
   const variable = declaring(scope);
   for (const [index, { pattern, whenMissing }] of parameters.entries()) destinationOf(pattern, scope, variable).write(orDefault(values[index], whenMissing, scope));
   if (rest) destinationOf(rest, scope, variable).write(makeList(values.slice(parameters.length), line));
@@ -35,7 +40,8 @@ function bindParameters({ parameters, rest, line }: FunctionTree, values: readon
  * Runs the parameters and the body of a function to the end.
  * @param outer the scope that the function was written in. The function sees its variables, and not a copy of their values.
  */
-function run(tree: FunctionTree, outer: Scope | undefined, values: readonly unknown[], frame: Frame): unknown {
+function run(code: FunctionTree, outer: Scope | undefined, values: readonly unknown[], frame: Frame): unknown {
+  const tree = assertRead(code);
   return calls.run(frame, () => {
     try {
       const parameters = new Scope(outer);
@@ -79,7 +85,8 @@ function start(tree: FunctionTree, outer: Scope | undefined, values: readonly un
   return frame.end(resultOf(tree, outer, values, frame));
 }
 
-function call(tree: FunctionTree, outer: Scope, values: readonly unknown[]): unknown {
+function call(code: FunctionTree, outer: Scope, values: readonly unknown[]): unknown {
+  const tree = assertRead(code);
   if (!tree.isAsync) return run(tree, outer, values, new Frame());
   calls.startWork('calls an async function', tree.line);
   const pending = start(tree, outer, values);
@@ -98,7 +105,7 @@ export function makeFunction(tree: FunctionTree, scope: Scope): AppFunction {
 export function makeFunctionOf({ name, function: tree }: FunctionExpression, scope: Scope): AppFunction {
   if (name === undefined) return makeFunction(tree, scope);
   const own = new Scope(scope);
-  own.declare(name, tree.line, true);
+  own.declare(name, tree.line, 'constant');
   const made = makeFunction(tree, own);
   own.initialize(name, made);
   return made;

@@ -1,0 +1,4 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "onError" of the app (store-error-handler.ts:14)
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug / the done part never passes the total

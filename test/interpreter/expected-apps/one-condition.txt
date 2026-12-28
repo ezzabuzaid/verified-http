@@ -1,0 +1,11 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+PROVED   | PROVED   | POST /tasks / with &&
+PROVED   | PROVED   | POST /tasks / with ||
+VIOLATED | VIOLATED | POST /bug / with &&
+VIOLATED | VIOLATED | POST /bug / with ||
+PROVED   | PROVED   | POST /filter-and / with &&
+PROVED   | PROVED   | POST /filter-and / with ||
+PROVED   | PROVED   | POST /filter-or / with &&
+PROVED   | PROVED   | POST /filter-or / with ||
+VIOLATED | VIOLATED | POST /filter-or-buggy / with &&
+VIOLATED | VIOLATED | POST /filter-or-buggy / with ||

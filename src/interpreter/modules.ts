@@ -5,15 +5,17 @@ import { describeError } from '../check/ending.ts';
 import { refuse } from '../check/execution.ts';
 import { calls, Frame } from './calls.ts';
 import { Thrown } from './completion.ts';
+import { frameworkExports } from './framework.ts';
 import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
-import { Library } from './library.ts';
+import { libraryValue, NodeValue } from './library.ts';
+import type { Foreign } from './library.ts';
 import { moduleState } from './module-state.ts';
 import { readModule } from './reader.ts';
 import { ModuleNamespace, Scope } from './scope.ts';
 import type { Binding } from './scope.ts';
 import { executeAll } from './statements.ts';
-import type { Export, Import, Line, ModuleTree, Request } from './tree.ts';
+import type { Export, Import, Line, ModuleTree, Request, UnreadFunction } from './tree.ts';
 
 // The one place that loads a file of an app or a package.
 
@@ -78,6 +80,11 @@ class Fixed implements Binding {
   }
 }
 
+/** Whether an import names a module of Node.js itself, such as `node:fs` or `fs`. */
+function isOfNode(specifier: string): boolean {
+  return process.getBuiltinModule(specifier) !== undefined;
+}
+
 /** A package or a module of Node.js. The real one is loaded. */
 class LibraryModule implements Exporter {
   readonly #specifier: string;
@@ -89,9 +96,13 @@ class LibraryModule implements Exporter {
     this.#exports = exports;
   }
 
+  #valueOf(name: string, value: unknown): Foreign {
+    return isOfNode(this.#specifier) ? new NodeValue(this.#specifier, name, value) : libraryValue(this.#specifier, name, value);
+  }
+
   exported(name: string): Binding | undefined {
     if (!Object.hasOwn(this.#exports, name)) return undefined;
-    const binding = this.#bindings.get(name) ?? new Fixed(() => new Library(this.#specifier, name, this.#exports[name]));
+    const binding = this.#bindings.get(name) ?? new Fixed(() => this.#valueOf(name, this.#exports[name]));
     this.#bindings.set(name, binding);
     return binding;
   }
@@ -101,7 +112,29 @@ class LibraryModule implements Exporter {
   }
 
   get namespace(): unknown {
-    return new Library(this.#specifier, this.#specifier, this.#exports);
+    return this.#valueOf(this.#specifier, this.#exports);
+  }
+}
+
+const frameworkBindings: ReadonlyMap<string, Binding> = new Map([...frameworkExports].map(([name, value]) => [name, new Fixed(() => value)]));
+
+/** The framework, whose values the interpreter knows itself. */
+const frameworkModule: Exporter = {
+  exported: (name) => frameworkBindings.get(name),
+  names: frameworkBindings.keys().toArray(),
+  namespace: new ModuleNamespace(frameworkBindings),
+};
+
+/** The file that an app imports the framework from. An app finds it by a path or through a link, and the interpreter never reads it. */
+const FRAMEWORK_FILE = await realpath(join(import.meta.dirname, '../index.ts'));
+
+async function isFramework(path: string): Promise<boolean> {
+  try {
+    return (await realpath(path)) === FRAMEWORK_FILE;
+  } catch (error) {
+    // Whoever opens the file says that it is not there. The files of a test are in no folder.
+    if (isMissing(error)) return false;
+    throw error;
   }
 }
 
@@ -110,9 +143,11 @@ interface SourceFile {
   /** Its path from the folder of the main file, as a reason names it. */
   readonly name: string;
   readonly tree: ModuleTree;
-  /** What stands behind each `from` of the file: another file, or the name of a library. */
-  readonly needs: ReadonlyMap<string, SourceFile | string>;
+  /** What stands behind each `from` of the file: another file, the name of a library, or a module that is there already. */
+  readonly needs: ReadonlyMap<string, Need>;
 }
+
+type Need = { readonly kind: 'file'; readonly file: SourceFile } | { readonly kind: 'library'; readonly specifier: string } | { readonly kind: 'framework' };
 
 /** Reads the main file of an app and every file that it reaches. No code runs yet. */
 class SourceReader {
@@ -133,7 +168,7 @@ class SourceReader {
 
   async read({ path, source }: AppFile): Promise<SourceFile> {
     const tree = readModule(source, path);
-    const needs = new Map<string, SourceFile | string>();
+    const needs = new Map<string, Need>();
     const file: SourceFile = { name: this.#nameOf(path), tree, needs };
     this.#read.set(path, file);
     this.#ongoing.push(path);
@@ -147,22 +182,23 @@ class SourceReader {
     return relative(this.#folder, path);
   }
 
-  async #needed({ specifier, line }: Request, from: string): Promise<SourceFile | string> {
+  async #needed({ specifier, line }: Request, from: string): Promise<Need> {
     if (!/^\.\.?\//.test(specifier)) {
       if (!this.libraries.has(specifier)) this.libraries.set(specifier, { from, line });
-      return specifier;
+      return { kind: 'library', specifier };
     }
-    const file = await this.#open(specifier, from, line);
-    const known = this.#read.get(file.path);
-    if (!known) return this.read(file);
-    if (this.#ongoing.includes(file.path)) refuse(`the files ${this.#nameOf(from)} and ${known.name} import each other, and the interpreter follows no such cycle${line.describe()}`);
-    return known;
-  }
-
-  async #open(specifier: string, from: string, line: Line): Promise<AppFile> {
     const url = new URL(specifier, pathToFileURL(from));
     if (url.search !== '' || url.hash !== '') refuse(`the interpreter does not read "${specifier}", because a "?" or a "#" makes a second module of one file${line.describe()}`);
     const path = fileURLToPath(url);
+    if (await isFramework(path)) return { kind: 'framework' };
+    const opened = await this.#open(path, specifier, line);
+    const known = this.#read.get(opened.path);
+    if (!known) return { kind: 'file', file: await this.read(opened) };
+    if (this.#ongoing.includes(opened.path)) refuse(`the files ${this.#nameOf(from)} and ${known.name} import each other, and the interpreter follows no such cycle${line.describe()}`);
+    return { kind: 'file', file: known };
+  }
+
+  async #open(path: string, specifier: string, line: Line): Promise<AppFile> {
     if (!MODULE_FILES.has(extname(path))) refuse(`the interpreter reads only files with the end .ts, .mts, .js or .mjs, and not "${specifier}"${line.describe()}`);
     try {
       return await this.#files.open(path);
@@ -301,9 +337,12 @@ function evaluate(name: string, { statements, line }: ModuleTree, scope: Scope):
 /** An app whose modules are evaluated. */
 export class App {
   readonly #main: Exporter;
+  /** The functions in all the files that the interpreter could not read. Nobody knows what they do. */
+  readonly unread: readonly UnreadFunction[];
 
-  constructor(main: Exporter) {
+  constructor(main: Exporter, unread: readonly UnreadFunction[]) {
     this.#main = main;
+    this.unread = unread;
   }
 
   /** The value of an export of the main file. A function in it is a function of the app, and `callHandler` can run it. */
@@ -322,7 +361,7 @@ export class App {
 
 /**
  * Reads an app and evaluates its modules once, before any handler runs. A relative import is a file of the app, and the interpreter evaluates it. Every other import is a library, and Node.js loads it.
- * It refuses the whole app when it cannot follow one of the files.
+ * It refuses the whole app when it cannot follow the code of one of the files. A function that it cannot read is refused when somebody calls it.
  * @param path the path of the main file
  */
 export async function loadApp(path: string, files: AppFiles = diskFiles): Promise<App> {
@@ -337,11 +376,18 @@ export async function loadApp(path: string, files: AppFiles = diskFiles): Promis
     if (!exporter) throw new TypeError('the interpreter evaluates a file before a module that it imports');
     return exporter;
   };
-  for (const each of reader.order) {
-    modules.set(each, new AppModule(each, (specifier) => {
-      const need = each.needs.get(specifier);
-      return found(typeof need === 'object' ? modules.get(need) : libraries.get(specifier));
-    }));
-  }
-  return new App(found(modules.get(file)));
+  const exporterOf = (need: Need | undefined): Exporter | undefined => {
+    switch (need?.kind) {
+      case 'file':
+        return modules.get(need.file);
+      case 'library':
+        return libraries.get(need.specifier);
+      case 'framework':
+        return frameworkModule;
+      case undefined:
+        return undefined;
+    }
+  };
+  for (const each of reader.order) modules.set(each, new AppModule(each, (specifier) => found(exporterOf(each.needs.get(specifier)))));
+  return new App(found(modules.get(file)), reader.order.flatMap(({ tree }) => tree.unread));
 }

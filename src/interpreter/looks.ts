@@ -45,7 +45,7 @@ function weightOf(value: unknown, known: Map<object, number>): number {
   return weight;
 }
 
-function isTooLarge(value: unknown): boolean {
+export function isTooLarge(value: unknown): boolean {
   return weightOf(value, new Map()) > MOST_PARTS;
 }
 

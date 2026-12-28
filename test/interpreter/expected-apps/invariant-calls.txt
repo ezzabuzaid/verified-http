@@ -1,0 +1,5 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+VIOLATED | UNKNOWN  | POST /bug / calls Boolean
+VIOLATED | VIOLATED | POST /bug / calls a function of the app
+PROVED   | PROVED   | POST /bug / calls a listed function on plain values
+UNKNOWN  | UNKNOWN  | POST /bug / adds to a list

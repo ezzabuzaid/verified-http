@@ -1,0 +1,3 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "Promise.withResolvers" (kept-job.ts:14)
+UNKNOWN  | PROVED   | POST /mails / no mail has a negative size

@@ -127,6 +127,39 @@ void test.each(["JSON.parse('{\"list\":[1]}').list", 'Object.entries({ a: 1 })[0
   }),
 );
 
+// A step of a map, of a set or of `list.entries()` makes a new pair each time.
+void test.each(
+  [
+    'const [pair] = new Map([["a", 0]]).entries() as any;',
+    'const [pair] = [...new Map([["a", 0]])] as any;',
+    'let found: any; for (const each of new Map([["a", 0]])) found = each; const pair = found;',
+    'const [pair] = ["a"].entries() as any;',
+    'const [pair] = new Set(["a"]).entries() as any;',
+  ],
+  (made) =>
+    test(`module state: the pair of ${made} belongs to the module, with what stands in it`, async () => {
+      const smt = await startSmt();
+      const app = await loadTexts({ 'main.ts': `${made}\nconst [deep] = new Map([["a", { n: 0 }]]).entries() as any; const box = deep[1];\nexport const read = async () => pair[1];\nexport const write = async () => { pair[1] = 5; };\nexport const readDeep = async () => deep[0];\nexport const writeBox = async () => { box.n = 5; };` });
+
+      const [read, write, readDeep, writeBox] = ['read', 'write', 'readDeep', 'writeBox'].map((name) => statePathsOf(smt, app, name)[0]);
+
+      assert.equal(write?.writes.length, 1);
+      assert.deepEqual(read?.reads, write?.writes);
+      assert.equal(writeBox?.writes.length, 1);
+      assert.ok(readDeep?.reads.includes(writeBox?.writes[0] ?? ''), String(readDeep?.reads));
+    }),
+);
+
+// JavaScript made this error for the interpreter, and nothing told the state of the modules of it.
+void test('module state: an object that is older than the request is state of the module, also when nobody registered it', async () => {
+  const smt = await startSmt();
+  const app = await loadTexts({ 'main.ts': 'let caught: any; try { (undefined as any).a; } catch (error) { caught = error; }\nconst kept = caught;\nexport const read = async () => (kept ? 1 : 2);' });
+
+  const [path] = statePathsOf(smt, app, 'read');
+
+  assert.deepEqual(path, { ending: 'returns 1', reads: ['an object of the module'], writes: [] });
+});
+
 void test('module state: a write that the interpreter has no meaning for counts as a write', async () => {
   const smt = await startSmt();
   const app = await loadTexts({ 'main.ts': "const failure = new Error('no'); const list = [1];\nexport const mark = async () => { failure.message = 'yes'; };\nexport const hole = async () => { delete list[0]; };" });

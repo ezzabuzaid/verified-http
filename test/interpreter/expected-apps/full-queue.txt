@@ -1,0 +1,4 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "Promise.withResolvers" (full-queue.ts:13)
+UNKNOWN  | PROVED   | POST /carts / a total is never negative
+UNKNOWN  | PROVED   | POST /carts/large / a total is never negative

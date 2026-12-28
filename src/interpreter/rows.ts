@@ -4,12 +4,12 @@ import type { AnyRow } from '../store/table.ts';
 import { impersonate } from '../symbolic/symbolic.ts';
 import { ages } from './ages.ts';
 import { calls } from './calls.ts';
-import { treeOf } from './functions.ts';
+import { assertRead, treeOf } from './functions.ts';
 import type { AppFunction } from './functions.ts';
 import { Pending } from './pending.ts';
 import { filterFrame, invariantFrame } from './row-frames.ts';
 import type { ConditionFrame } from './row-frames.ts';
-import type { FunctionTree, Line } from './tree.ts';
+import type { FunctionTree, Line, ReadFunction } from './tree.ts';
 import { kindOf } from './values.ts';
 
 /** A condition on one row, as the store asks it. */
@@ -19,8 +19,8 @@ export type RowCondition = (row: AnyRow) => boolean;
  * The code of a callback that gets a row. JavaScript gives some of these callbacks the place of the row too, and nothing knows that place, so a callback that takes it is refused.
  * @param name the function that gets the callback, as a reason names it
  */
-function codeOf(callback: unknown, name: string, line: Line): FunctionTree {
-  const tree = treeOf(callback) ?? refuse(`the interpreter follows ${name} only with a function of the app, and it gets ${kindOf(callback)}${line.describe()}`);
+function codeOf(callback: unknown, name: string, line: Line): ReadFunction {
+  const tree = assertRead(treeOf(callback) ?? refuse(`the interpreter follows ${name} only with a function of the app, and it gets ${kindOf(callback)}${line.describe()}`));
   if (tree.rest || tree.parameters.length > 1) refuse(`the callback of ${name} takes more than the row, and the interpreter does not know the place of a row${line.describe()}`);
   return tree;
 }

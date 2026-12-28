@@ -1,0 +1,3 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /carts / a total is never negative
+UNKNOWN  | PROVED   | POST /carts/large / a total is never negative

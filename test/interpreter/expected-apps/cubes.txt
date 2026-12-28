@@ -1,0 +1,4 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /locks / a lock never opens
+UNKNOWN  | UNKNOWN  | POST /locks/open / a lock never opens
+UNKNOWN  | UNKNOWN  | POST /locks/prize / a lock never opens

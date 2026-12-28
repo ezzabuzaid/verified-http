@@ -1,0 +1,20 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "new Promise" (late-work.ts:21)
+UNKNOWN  | PROVED   | POST /carts / a cart spent something
+UNKNOWN  | PROVED   | POST /carts / what a cart spent is its total
+UNKNOWN  | PROVED   | POST /pay/awaited / a cart spent something
+UNKNOWN  | PROVED   | POST /pay/awaited / what a cart spent is its total
+UNKNOWN  | UNKNOWN  | POST /pay/late-write / a cart spent something
+UNKNOWN  | UNKNOWN  | POST /pay/late-write / what a cart spent is its total
+UNKNOWN  | PROVED   | POST /pay/late-write-after-5-ms / a cart spent something
+UNKNOWN  | VIOLATED | POST /pay/late-write-after-5-ms / what a cart spent is its total
+UNKNOWN  | PROVED   | POST /pay/late-write-after-15-ms / a cart spent something
+UNKNOWN  | VIOLATED | POST /pay/late-write-after-15-ms / what a cart spent is its total
+UNKNOWN  | UNKNOWN  | POST /late-read / a cart spent something
+UNKNOWN  | UNKNOWN  | POST /late-read / what a cart spent is its total
+UNKNOWN  | UNKNOWN  | POST /late-decision / a cart spent something
+UNKNOWN  | UNKNOWN  | POST /late-decision / what a cart spent is its total
+UNKNOWN  | PROVED   | POST /late-nothing / a cart spent something
+UNKNOWN  | PROVED   | POST /late-nothing / what a cart spent is its total
+UNKNOWN  | UNKNOWN  | POST /unfinished-loop / a cart spent something
+UNKNOWN  | UNKNOWN  | POST /unfinished-loop / what a cart spent is its total

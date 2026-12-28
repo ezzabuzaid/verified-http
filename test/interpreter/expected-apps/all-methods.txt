@@ -1,0 +1,27 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "use" of the app (all-methods.ts:17)
+UNKNOWN  | VIOLATED | GET /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | PUT /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | DELETE /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | OPTIONS /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | PATCH /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | QUERY /bug / the done part never passes the total
+UNKNOWN  | VIOLATED | PURGE /bug / the done part never passes the total
+UNKNOWN  | PROVED   | GET /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | PUT /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | DELETE /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | OPTIONS /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | PATCH /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | QUERY /shared / the done part never passes the total
+UNKNOWN  | VIOLATED | PURGE /shared / the done part never passes the total
+UNKNOWN  | PROVED   | GET /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | POST /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | PUT /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | DELETE /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | OPTIONS /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | PATCH /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | QUERY /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | PURGE /below/right / the done part never passes the total
+UNKNOWN  | PROVED   | PURGE /below/tasks / the done part never passes the total

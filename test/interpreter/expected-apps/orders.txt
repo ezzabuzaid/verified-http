@@ -1,0 +1,17 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+UNKNOWN  | PROVED   | POST /orders / no order is refunded beyond its amount
+UNKNOWN  | PROVED   | POST /orders / refunds never exceed sales
+UNKNOWN  | PROVED   | POST /refund / no order is refunded beyond its amount
+UNKNOWN  | PROVED   | POST /refund / refunds never exceed sales
+VIOLATED | VIOLATED | POST /refund-buggy / no order is refunded beyond its amount
+VIOLATED | VIOLATED | POST /refund-buggy / refunds never exceed sales
+UNKNOWN  | PROVED   | POST /orders/delete / no order is refunded beyond its amount
+UNKNOWN  | PROVED   | POST /orders/delete / refunds never exceed sales
+UNKNOWN  | PROVED   | POST /refunds/reset-large / no order is refunded beyond its amount
+UNKNOWN  | PROVED   | POST /refunds/reset-large / refunds never exceed sales
+VIOLATED | VIOLATED | POST /refunds/overpay-large-buggy / no order is refunded beyond its amount
+VIOLATED | VIOLATED | POST /refunds/overpay-large-buggy / refunds never exceed sales
+UNKNOWN  | PROVED   | POST /refunds/total / no order is refunded beyond its amount
+UNKNOWN  | PROVED   | POST /refunds/total / refunds never exceed sales
+UNKNOWN  | UNKNOWN  | POST /refunds/total-by-loop / no order is refunded beyond its amount
+UNKNOWN  | UNKNOWN  | POST /refunds/total-by-loop / refunds never exceed sales

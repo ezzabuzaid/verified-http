@@ -1,12 +1,12 @@
 import { basename } from 'node:path';
 import ts from 'typescript';
-import { refuse } from '../check/execution.ts';
-import { readParts } from './parts.ts';
+import { Refusal } from '../check/refusal.ts';
+import { readParts, refuse } from './parts.ts';
 import type { Parts, Syntax } from './parts.ts';
 import { Line, namesIn } from './tree.ts';
 import type {
   ArithmeticOperator, BinaryOperator, Block, Branch, Catch, Declaration, Export, Expression, FunctionDeclaration, FunctionTree, Import, ListPattern, Literal, LogicalOperator, LoopTarget,
-  Member, ModuleTree, Name, ObjectPattern, Pattern, PatternPart, Property, PropertyPattern, Request, Spread, Statement, SwitchClause, UnaryOperator, Update, Variable,
+  Member, ModuleTree, Name, ObjectPattern, Pattern, PatternPart, Property, PropertyPattern, ReadFunction, Request, Spread, Statement, SwitchClause, UnaryOperator, UnreadFunction, Update, Variable,
 } from './tree.ts';
 
 const K = ts.SyntaxKind;
@@ -76,9 +76,36 @@ const DEFAULT = 'default';
 const GRAMMAR_FLAGS =
   ts.NodeFlags.JavaScriptFile | ts.NodeFlags.DisallowInContext | ts.NodeFlags.YieldContext | ts.NodeFlags.DecoratorContext | ts.NodeFlags.AwaitContext | ts.NodeFlags.DisallowConditionalTypesContext;
 
+/** What a node writes to: the left side of an assignment, the operand of `++`, or the target of a loop. Gives nothing for a node that writes to nothing. */
+function writtenBy(node: ts.Node): ts.Node | undefined {
+  if (ts.isBinaryExpression(node)) return node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment ? node.left : undefined;
+  if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) return UPDATES.has(node.operator) ? node.operand : undefined;
+  return (ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer) ? node.initializer : undefined;
+}
+
+/**
+ * Every name that some code of a file can assign, also code that the reader refuses. A name is here for each variable that has it, and also when it only stands inside a target, as `a` in `a[b] = 1`.
+ * No other file can assign a variable of this one, and a module has no `with` and no `arguments` that write to a parameter.
+ */
+function namesAssignedIn(file: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  const add = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) names.add(node.text);
+    ts.forEachChild(node, add);
+  };
+  const visit = (node: ts.Node): void => {
+    const target = writtenBy(node);
+    if (target) add(target);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return names;
+}
+
 /** One parsed file of an app. */
 export class ParsedFile implements Syntax<ts.Node> {
   readonly #file: ts.SourceFile;
+  #assigned: ReadonlySet<string> | undefined;
 
   /** @param path the path of the file. Its last part stands in each reason. */
   constructor(source: string, path: string) {
@@ -90,6 +117,12 @@ export class ParsedFile implements Syntax<ts.Node> {
 
   get statements(): readonly ts.Statement[] {
     return this.#file.statements;
+  }
+
+  /** Whether some code of the file can assign a variable with this name after its declaration. */
+  isAssigned(name: string): boolean {
+    this.#assigned ??= namesAssignedIn(this.#file);
+    return this.#assigned.has(name);
   }
 
   /** Where a reason points that is about the whole file. */
@@ -127,6 +160,8 @@ class Reader {
   readonly #file: ParsedFile;
   /** Whether the code that is read now stands in the body of an async function. */
   #mayAwait = false;
+  /** The functions that are not read, when one of them does not end the reading. */
+  #unread: UnreadFunction[] | undefined;
 
   constructor(file: ParsedFile) {
     this.#file = file;
@@ -160,10 +195,24 @@ class Reader {
     return refuse(`the interpreter does not read ${this.#file.kindOf(node)}${this.#describeLine(node)}`);
   }
 
-  /** @param body a block, or the expression that an arrow gives */
+  /** Something in a function that the reader does not know costs only the innermost function around it. */
   #function(isAsync: boolean, parameterNodes: readonly ts.ParameterDeclaration[], body: ts.ConciseBody | undefined, node: ts.Node): FunctionTree {
-    const line = this.#file.lineOf(node);
     const outer = this.#mayAwait;
+    try {
+      return this.#wholeFunction(isAsync, parameterNodes, body, node);
+    } catch (error) {
+      if (!this.#unread || !(error instanceof Refusal)) throw error;
+      const unread: UnreadFunction = { kind: 'unread', reason: error.message, line: this.#file.lineOf(node) };
+      this.#unread.push(unread);
+      return unread;
+    } finally {
+      this.#mayAwait = outer;
+    }
+  }
+
+  /** @param body a block, or the expression that an arrow gives */
+  #wholeFunction(isAsync: boolean, parameterNodes: readonly ts.ParameterDeclaration[], body: ts.ConciseBody | undefined, node: ts.Node): ReadFunction {
+    const line = this.#file.lineOf(node);
     // No parameter may have an `await`, also those of an async function.
     this.#mayAwait = false;
     const parameters: PatternPart<Name>[] = [];
@@ -189,8 +238,8 @@ class Reader {
     this.#assertDeclaredOnce(names);
     this.#mayAwait = isAsync;
     const block = ts.isBlock(body) ? this.#block(body, names) : this.#result(body);
-    this.#mayAwait = outer;
-    return { isAsync, parameters, rest, body: block, line };
+    const assigned = new Set(names.map(({ name }) => name).filter((name) => this.#file.isAssigned(name)));
+    return { kind: 'read', isAsync, parameters, rest, assigned, body: block, line };
   }
 
   /** The expression that an arrow gives, as a body with one `return`. */
@@ -445,11 +494,13 @@ class Reader {
     parts.take('type');
     const own = parts.take('name');
     const name = own ? this.#text(own) : (withoutName ?? this.#unknown(statement));
-    return { kind: 'function declaration', name, function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), statement), line: this.#file.lineOf(statement) };
+    return { kind: 'function declaration', name, isAssigned: this.#file.isAssigned(name), function: this.#function(isAsync, parts.take('parameters'), parts.take('body'), statement), line: this.#file.lineOf(statement) };
   }
 
   /** A whole file of an app: what it imports and exports, and its code. */
   module(): ModuleTree {
+    const unread: UnreadFunction[] = [];
+    this.#unread = unread;
     const requests: Request[] = [];
     const imports: Import[] = [];
     const exports: Export[] = [];
@@ -471,7 +522,7 @@ class Reader {
     }
     this.#assertDeclaredOnce([...imports.map(({ local, line }): Name => ({ kind: 'name', name: local, line })), ...statements.flatMap((each) => this.#declaredBy(each))]);
     this.#assertExportedOnce(exports);
-    return { requests, imports, exports, statements, line: this.#file.start };
+    return { requests, imports, exports, statements, unread, line: this.#file.start };
   }
 
   /** JavaScript does not load a file that exports one name twice, and the parser of TypeScript does not say so. */
@@ -892,7 +943,7 @@ class Reader {
   }
 }
 
-/** Reads a file of an app. It refuses, with the kind and the line, everything that the interpreter does not know. */
+/** Reads a file of an app. It refuses, with the kind and the line, everything that the interpreter does not know. Inside a function it only marks that function as unread. */
 export function readModule(source: string, path: string): ModuleTree {
   return new Reader(new ParsedFile(source, path)).module();
 }

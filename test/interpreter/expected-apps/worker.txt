@@ -1,0 +1,11 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "Promise.withResolvers" (worker.ts:25)
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-and / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-or / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-if / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-and-with-its-error / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-condition-with-its-error / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-caught-refusal / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /bug-without-a-question / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bug-sum-with-its-error / the done part never passes the total

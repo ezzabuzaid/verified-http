@@ -1,0 +1,20 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not read GetAccessor (invariant-writes.ts:17)
+UNKNOWN  | UNKNOWN  | POST /tasks / writes a counter in every
+UNKNOWN  | UNKNOWN  | POST /tasks / writes a counter in some
+UNKNOWN  | UNKNOWN  | POST /tasks / writes a counter outside every
+UNKNOWN  | UNKNOWN  | POST /tasks / writes a property
+UNKNOWN  | UNKNOWN  | POST /tasks / writes a delete
+UNKNOWN  | UNKNOWN  | POST /tasks / writes in a helper
+UNKNOWN  | UNKNOWN  | POST /tasks / writes in a getter
+UNKNOWN  | PROVED   | POST /tasks / has local variables
+UNKNOWN  | PROVED   | POST /tasks / has a pure helper
+UNKNOWN  | UNKNOWN  | POST /rows / writes a counter in every
+UNKNOWN  | UNKNOWN  | POST /rows / writes a counter in some
+UNKNOWN  | UNKNOWN  | POST /rows / writes a counter outside every
+UNKNOWN  | UNKNOWN  | POST /rows / writes a property
+UNKNOWN  | UNKNOWN  | POST /rows / writes a delete
+UNKNOWN  | UNKNOWN  | POST /rows / writes in a helper
+UNKNOWN  | UNKNOWN  | POST /rows / writes in a getter
+UNKNOWN  | PROVED   | POST /rows / has local variables
+UNKNOWN  | PROVED   | POST /rows / has a pure helper

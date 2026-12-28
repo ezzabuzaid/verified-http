@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@zukhruf/parameterized-test';
@@ -59,7 +59,7 @@ void test.each(
     { handler: 'callLibrary', reason: `${fromLibrary('z')} (main.ts:15)` },
     { handler: 'callImport', reason: `${fromLibrary('uptime', 'node:os')} (main.ts:16)` },
     { handler: 'makeNew', reason: `${fromLibrary('Hono', 'hono')} (main.ts:17)` },
-    { handler: 'readResult', reason: `${fromLibrary('uptime(…)', 'node:os')} (main.ts:18)` },
+    { handler: 'readResult', reason: `${fromLibrary('z.string(…).parse(…)')} (main.ts:18)` },
     { handler: 'behindCondition', reason: `${fromLibrary('zod.array(…).max(…)')} (main.ts:19)` },
     { handler: 'behindObject', reason: `${fromLibrary('zod.array(…).max(…)')} (main.ts:20)` },
     { handler: 'behindPattern', reason: `${fromLibrary('zod.array(…).max(…)')} (main.ts:25)` },
@@ -116,14 +116,14 @@ void test('module code: a list that a library got can still be read in a request
 // Each code uses a library as Node.js does, and the check loads the real one.
 void test.each(
   [
-    { code: "import { join } from 'node:path';\nif (join('a', 'b') === 'a/b') {}", reason: `${fromLibrary('join(…)', 'node:path')} (main.ts:2)` },
+    { code: "import * as z from 'zod';\nif (z.string().parse('a') === 'a') {}", reason: `${fromLibrary('zod.string(…).parse(…)')} (main.ts:2)` },
+    { code: "import * as z from 'zod';\nz.string().parse(1);", reason: 'main.ts ends with an error while it loads (ZodError: ' },
+    { code: "import * as z from 'zod';\nz.string().parseAsync('a');", reason: 'zod.string(…).parseAsync gives a promise, and the code of a module cannot wait for it (main.ts:2)' },
     { code: "import * as z from 'zod';\nz.string().refine((text) => text.length > 1);", reason: 'the interpreter does not give a function to zod.string(…).refine (main.ts:2)' },
     { code: "import * as z from 'zod';\nz.object({ a: { b: [() => 1] } });", reason: 'the interpreter does not give a function to zod.object (main.ts:2)' },
     { code: "import * as z from 'zod';\nz.literal(Math);", reason: 'the interpreter does not give an object that it cannot look into to zod.literal (main.ts:2)' },
     { code: "import * as z from 'zod';\nz.missing();", reason: 'main.ts ends with an error while it loads (TypeError: ' },
-    { code: "import { join } from 'node:path';\njoin(1);", reason: 'main.ts ends with an error while it loads (TypeError: ' },
     { code: "import * as z from 'zod'; const list = ['a']; z.enum(list);\nlist.push('b');", reason: 'the code changes the object in "list" of the module (main.ts:1), which zod.enum got before (main.ts:2)' },
-    { code: "import { setTimeout } from 'node:timers/promises';\nsetTimeout(1);", reason: 'setTimeout gives a promise, and the code of a module cannot wait for it (main.ts:2)' },
     { code: "import * as z from 'zod';\nconst all = [z.enum(['a']).options].flat();", reason: 'the interpreter does not call Array.prototype.flat with an object that it cannot look into (main.ts:2)' },
     { code: "import * as z from 'zod';\nconst all = [1].concat(z.enum(['a']).options);", reason: 'the interpreter does not call Array.prototype.concat with an object that it cannot look into (main.ts:2)' },
     { code: "import * as z from 'zod';\nconst all = [1].flatMap(() => z.enum(['a']).options);", reason: `${fromLibrary('zod.enum(…).options')} (main.ts:2)` },
@@ -144,6 +144,109 @@ void test.each(
       });
     }),
 );
+
+/** The reason for a call of a function of Node.js. */
+function notCalled(name: string, module: string): string {
+  return `the interpreter does not call ${name} of the module "${module}" of Node.js, because a check would do for real what it does`;
+}
+
+// A check runs the code of a module. So a call that reaches the machine would happen for real. No call here does harm when the rule is broken and it does happen.
+void test.each(
+  [
+    { code: "import { join } from 'node:path';\nif (join('a', 'b') === 'a/b') {}", reason: `${notCalled('join', 'node:path')} (main.ts:2)` },
+    { code: "import { join } from 'node:path';\njoin(1);", reason: `${notCalled('join', 'node:path')} (main.ts:2)` },
+    { code: "import { setTimeout } from 'node:timers/promises';\nsetTimeout(1);", reason: `${notCalled('setTimeout', 'node:timers/promises')} (main.ts:2)` },
+    { code: "import { uptime } from 'os';\nuptime();", reason: `${notCalled('uptime', 'os')} (main.ts:2)` },
+    { code: "import * as files from 'node:fs';\nfiles.promises.rm();", reason: `${notCalled('node:fs.promises.rm', 'node:fs')} (main.ts:2)` },
+    { code: "import files from 'node:fs';\nconst { writeFileSync: write } = files; const [other] = [write]; other();", reason: `${notCalled('default.writeFileSync', 'node:fs')} (main.ts:2)` },
+    { code: "import { execSync } from 'node:child_process';\nexecSync('true');", reason: `${notCalled('execSync', 'node:child_process')} (main.ts:2)` },
+    { code: "import { connect } from 'node:net';\nconnect(1);", reason: `${notCalled('connect', 'node:net')} (main.ts:2)` },
+    { code: "import { createServer } from 'node:http';\ncreateServer();", reason: `${notCalled('createServer', 'node:http')} (main.ts:2)` },
+    { code: "import { Worker } from 'node:worker_threads';\nnew Worker('a.js');", reason: `${notCalled('Worker', 'node:worker_threads')} (main.ts:2)` },
+    { code: "import { rmSync } from 'node:fs'; import * as z from 'zod';\nz.lazy(rmSync);", reason: 'the interpreter does not give rmSync of the module "node:fs" of Node.js to zod.lazy, which could call it (main.ts:2)' },
+  ],
+  ({ code, reason }) =>
+    test(`module code: ${JSON.stringify(code)} calls nothing of Node.js, and refuses the whole app`, async () => {
+      await assert.rejects(loadTexts({ 'main.ts': code }), new Refusal(reason));
+    }),
+);
+
+void test('module code: a file that the code of a module would write is not there after the load', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'module-code-'));
+  try {
+    const target = join(folder, 'written.txt');
+
+    await assert.rejects(loadTexts({ 'main.ts': `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(target)}, 'b');` }), Refusal);
+
+    assert.deepEqual(await readdir(folder), []);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+});
+
+/** The reason for a function that a library would get. */
+function notGiven(name: string, library: string): string {
+  return `the interpreter does not give ${name}, which stands outside the app, to ${library}, which could call it`;
+}
+
+// `process` is no import. The library would call its function while the check loads the app.
+void test('module code: a library gets no function of process, so it writes no file for the app', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'module-code-'));
+  try {
+    const target = join(folder, 'written.txt');
+    const code = `import * as z from 'zod'; const files: any = z.string().overwrite((process as any).getBuiltinModule).parse('node:fs');\nfiles.writeFileSync(${JSON.stringify(target)}, 'b');`;
+
+    await assert.rejects(loadTexts({ 'main.ts': code }), new Refusal(`${notGiven('process.getBuiltinModule', 'zod.string(…).overwrite')} (main.ts:1)`));
+
+    assert.deepEqual(await readdir(folder), []);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+});
+
+void test.each(
+  [
+    { code: "import * as z from 'zod';\nz.string().overwrite(globalThis.String);", reason: `${notGiven('globalThis.String', 'zod.string(…).overwrite')} (main.ts:2)` },
+    { code: "import * as z from 'zod';\nz.literal([process.env as any]);", reason: `${notGiven('process.env', 'zod.literal')} (main.ts:2)` },
+    { code: "import * as z from 'zod';\nz.string().overwrite(z.uuid as any);", reason: 'the interpreter does not give zod.uuid, a function of the library "zod", to zod.string(…).overwrite, which could call it (main.ts:2)' },
+    { code: "import * as z from 'zod'; import { Hono } from 'hono';\nz.literal(new Hono().router as any);", reason: 'the interpreter gives zod only values of zod, and Hono(…).router comes from the library "hono" (main.ts:2)' },
+  ],
+  ({ code, reason }) =>
+    test(`module code: ${JSON.stringify(code)} is refused before the library gets the value`, async () => {
+      await assert.rejects(loadTexts({ 'main.ts': code }), new Refusal(reason));
+    }),
+);
+
+// `ts.sys` passes on what TypeScript uses of Node.js. This call throws an error when the rule is broken.
+void test('module code: a function of Node.js that a library passes on is not called', async () => {
+  await assert.rejects(loadTexts({ 'main.ts': "import ts from 'typescript';\n(ts as any).sys.setTimeout(1);" }), new Refusal(`${notCalled('default.sys.setTimeout', 'timers')} (main.ts:2)`));
+});
+
+void test('module code: a module of Node.js that a library gives is a value of Node.js, so no file is written with it', async () => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'module-code-')));
+  try {
+    await writeFile(join(folder, 'give.js'), "module.exports = require('node:fs');");
+    const code = `import ts from 'typescript'; const { module: files }: any = (ts as any).sys.require(${JSON.stringify(folder)}, './give.js');\nfiles.writeFileSync(${JSON.stringify(join(folder, 'written.txt'))}, 'b');`;
+
+    await assert.rejects(loadTexts({ 'main.ts': code }), new Refusal(`${notCalled('default.sys.require(…).module.writeFileSync', 'fs')} (main.ts:2)`));
+
+    assert.deepEqual(await readdir(folder), ['give.js']);
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+});
+
+void test('module code: a plain value from outside the app can go to a library', async () => {
+  const app = await loadTexts({ 'main.ts': "import * as z from 'zod';\nz.literal(process.env.NO_SUCH_NAME as any); z.literal(process.pid); export const a = 1;" });
+
+  assert.equal(app.exported('a'), 1);
+});
+
+void test('module code: a function of Node.js can be handed on while a file loads', async () => {
+  const app = await loadTexts({ 'main.ts': "import { uptime } from 'node:os'; const box = { uptime }; export const all = [box.uptime]; export const a = 1;" });
+
+  assert.equal(app.exported('a'), 1);
+});
 
 void test('module code: an object that a library changes refuses the whole app, because the library got a copy', async () => {
   const loading = loadTexts({ 'main.ts': "import { core } from 'zod'; const stats = {};\ncore.util.assignProp(stats, 'count', 1);" });

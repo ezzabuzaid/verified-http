@@ -22,6 +22,15 @@ export abstract class InputField {
     this.name = name;
   }
 
+  /**
+   * The name of the term of the solver. Two terms with one name and one kind are one unknown value, so a field with the bare name `now` would always be the clock of the request.
+   * No other term of the checker starts like this.
+   * The name also moves the search of the solver, so measure before you change it: /invoices/pay of examples/ledger.ts takes 23 million steps with this one, and with `field.` more than the 60 million that it may take.
+   */
+  protected get termName(): string {
+    return `input/${this.name}`;
+  }
+
   abstract symbolic(smt: Smt): SymbolicField;
   /** A few values for the replay to try. */
   abstract samples(): unknown[];
@@ -44,7 +53,7 @@ class IntegerField extends InputField {
   }
 
   symbolic(smt: Smt): SymbolicField {
-    const term = smt.int(this.name);
+    const term = smt.int(this.termName);
     return { value: new SymbolicInteger(smt, term, undefined), term, allowed: [term.ge(smt.intValue(this.#min)), term.le(smt.intValue(this.#max))] };
   }
 
@@ -77,7 +86,7 @@ class NumberField extends InputField {
   }
 
   symbolic(smt: Smt): SymbolicField {
-    const term = smt.float(this.name);
+    const term = smt.float(this.termName);
     const allowed = [smt.floatIsFinite(term)];
     if (this.#min !== undefined) allowed.push(term.ge(smt.floatValue(this.#min)));
     if (this.#max !== undefined) allowed.push(term.le(smt.floatValue(this.#max)));
@@ -110,7 +119,7 @@ class TextField extends InputField {
   }
 
   symbolic(smt: Smt): SymbolicField {
-    const term = smt.string(this.name);
+    const term = smt.string(this.termName);
     const allowed = this.#options ? [smt.or(...this.#options.map((option) => smt.equal(term, smt.stringValue(option))))] : [];
     return { value: new SymbolicString(smt, term, undefined), term, allowed };
   }
@@ -134,7 +143,7 @@ class TextField extends InputField {
 
 class BooleanField extends InputField {
   symbolic(smt: Smt): SymbolicField {
-    const term = smt.bool(this.name);
+    const term = smt.bool(this.termName);
     return { value: new SymbolicBoolean(smt, term, undefined), term, allowed: [] };
   }
 

@@ -1,0 +1,16 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not read ClassDeclaration (sub-apps.ts:61)
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /bracket/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /taken/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /based/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /subclass/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /fetched/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | PROVED   | POST /fetched/throws / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /fetched/answers / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /based-fetched/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | PROVED   | POST /mounted/* / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /mounted/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /factory/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /above/below/throws / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /above/below-based/throws / the done part never passes the total

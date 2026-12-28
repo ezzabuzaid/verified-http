@@ -1,0 +1,18 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "Promise.withResolvers" (caught-errors.ts:110)
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /answers-500 / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /throws-its-own / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /reads-only-the-message / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /finally-answers-500 / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /finally-hides-the-error-of-a-catch / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /catches-in-a-callback / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /catches-an-error-inside-the-store / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /catches-in-a-worker / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /handles-a-rejection / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /calls-catch / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /waits-for-all-settled / the done part never passes the total
+UNKNOWN  | PROVED   | POST /its-own-error-answers-500 / the done part never passes the total
+UNKNOWN  | PROVED   | POST /its-own-error-passes-a-finally / the done part never passes the total
+UNKNOWN  | PROVED   | POST /store-rejection-answers-500 / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /its-own-error-answers-200 / the done part never passes the total

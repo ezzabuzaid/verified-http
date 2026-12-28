@@ -1,0 +1,23 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not read ClassDeclaration (endings.ts:36)
+UNKNOWN  | PROVED   | POST /tasks / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-error / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-type-error / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-without-new / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-an-error-made-before / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-text / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-again / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/throws-http-500 / the done part never passes the total
+UNKNOWN  | PROVED   | POST /tasks/store-rejects / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /tasks/throws-http-409 / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/reads-undefined / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/calls-no-function / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/throws-what-it-caught / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/zod-throws / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/zod-throws-in-the-check / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /tasks/gives-no-answer / the done part never passes the total
+UNKNOWN  | PROVED   | POST /printers/throws / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /printers/uses-what-the-checker-lacks / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /bug-beside-an-error / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /admin/bug / the done part never passes the total

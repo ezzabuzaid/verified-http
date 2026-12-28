@@ -5,6 +5,7 @@ import { isFullStack } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { partsOf } from './looks.ts';
 import { moduleState } from './module-state.ts';
+import { nodeModuleOf } from './node-parts.ts';
 import type { Line } from './tree.ts';
 
 type HostFunction = (...values: unknown[]) => unknown;
@@ -19,21 +20,16 @@ function raising(work: () => unknown): unknown {
   }
 }
 
-/**
- * A real value that no code of the app made: it comes from a library, or it stands outside the app, as `process` does.
- * Nothing says what it is at the next request. So a request may not use it, and the code of a module may only read its properties and hand it on.
- */
+/** A value that no code of the app made. A request may not use it, and the code of a module may only hand it on and do what its class allows. */
 export abstract class Foreign {
   /** How the app got it, such as `zod.object(…)`. */
   readonly name: string;
-  readonly value: unknown;
 
-  constructor(name: string, value: unknown) {
+  constructor(name: string) {
     this.name = name;
-    this.value = value;
   }
 
-  /** The end of a reason, which says where the value comes from. */
+  /** What a refusal says about the value, without the line. */
   protected abstract readonly reason: string;
 
   /** The code does something with the value that the interpreter does not follow. */
@@ -46,15 +42,10 @@ export abstract class Foreign {
     if (!moduleState.isLoading) this.refuseUse(line);
   }
 
-  property(key: string, line: Line): Foreign {
-    this.assertInModule(line);
-    return this.derived(`${this.name}.${key}`, raising(() => (this.value as Record<string, unknown>)[key]));
-  }
+  abstract property(key: string, line: Line): Foreign;
 
   /** The call `value[key](…)`. */
-  callMethod(key: string, values: readonly unknown[], line: Line): unknown {
-    return this.property(key, line).call(this.value, values, line);
-  }
+  abstract callMethod(key: string, values: readonly unknown[], line: Line): unknown;
 
   /** @param receiver the real object in front of the function */
   call(_receiver: unknown, _values: readonly unknown[], line: Line): unknown {
@@ -65,13 +56,47 @@ export abstract class Foreign {
     return this.refuseUse(line);
   }
 
-  protected abstract derived(name: string, value: unknown): Foreign;
+  /** The real value, for a library that gets this one from the app. @param library the function that gets it, as a reason names it */
+  abstract realFor(library: string, line: Line): unknown;
 }
 
-/** Something of the machine or of the process that JavaScript gives a file without an import, and that is not in the table of the interpreter. Nobody calls it. */
-class Outside extends Foreign {
+/**
+ * A real value: it comes from a library, or it stands outside the app, as `process` does.
+ * Nothing says what it is at the next request.
+ */
+abstract class RealValue extends Foreign {
+  readonly value: unknown;
+
+  constructor(name: string, value: unknown) {
+    super(name);
+    this.value = value;
+  }
+
+  property(key: string, line: Line): RealValue {
+    this.assertInModule(line);
+    return this.derived(`${this.name}.${key}`, raising(() => (this.value as Record<string, unknown>)[key]));
+  }
+
+  callMethod(key: string, values: readonly unknown[], line: Line): unknown {
+    return this.property(key, line).call(this.value, values, line);
+  }
+
+  protected abstract derived(name: string, value: unknown): RealValue;
+}
+
+/** Whether somebody who gets the value can neither call it nor find something in it. */
+function isPlain(value: unknown): boolean {
+  return typeof value !== 'function' && (typeof value !== 'object' || value === null);
+}
+
+/** Something of the machine or of the process that JavaScript gives a file without an import, and that is not in the table of the interpreter. Nobody calls it, and a library could, so no library gets a function or an object of it. */
+class Outside extends RealValue {
   protected get reason(): string {
     return `the interpreter does not follow ${this.name}, which stands outside the app`;
+  }
+
+  override realFor(library: string, line: Line): unknown {
+    return isPlain(this.value) ? this.value : refuse(`the interpreter does not give ${this.name}, which stands outside the app, to ${library}, which could call it${line.describe()}`);
   }
 
   protected derived(name: string, value: unknown): Outside {
@@ -88,7 +113,7 @@ export function outsideGlobal(name: string): Outside | undefined {
  * What a library exports, and everything that comes out of it, a text or a number too: it can depend on the machine, the clock or the environment.
  * The code of a module calls its functions as Node.js does.
  */
-export class Library extends Foreign {
+export class Library extends RealValue {
   readonly #specifier: string;
 
   /** @param specifier what the import names, such as `zod` */
@@ -101,21 +126,37 @@ export class Library extends Foreign {
     return `the interpreter has no model for ${this.name}, which comes from the library "${this.#specifier}"`;
   }
 
-  protected derived(name: string, value: unknown): Library {
-    return new Library(this.#specifier, name, value);
+  protected derived(name: string, value: unknown): RealValue {
+    return libraryValue(this.#specifier, name, value);
   }
 
-  override call(receiver: unknown, values: readonly unknown[], line: Line): Library {
+  /** Whether the value comes from zod. What the interpreter reads of a schema is true only for those. */
+  get isOfZod(): boolean {
+    return /^zod(\/|$)/.test(this.#specifier);
+  }
+
+  /** A library that gets a function calls it whenever it wants, such as zod for the value of `default()`. Nobody follows that, also when the function comes from a library itself. */
+  override realFor(library: string, line: Line): unknown {
+    return typeof this.value === 'function' ? refuse(`the interpreter does not give ${this.name}, a function of the library "${this.#specifier}", to ${library}, which could call it${line.describe()}`) : this.value;
+  }
+
+  /** The real value for a function of a library. The interpreter believes what a schema of zod says of itself, so nothing of another library goes into one. */
+  givenTo(called: Library, line: Line): unknown {
+    if (called.isOfZod && !this.isOfZod && !isPlain(this.value)) return refuse(`the interpreter gives zod only values of zod, and ${this.name} comes from the library "${this.#specifier}"${line.describe()}`);
+    return this.realFor(called.name, line);
+  }
+
+  override call(receiver: unknown, values: readonly unknown[], line: Line): RealValue {
     return this.#run(values, line, (real) => Reflect.apply(this.value as HostFunction, receiver, real));
   }
 
-  override construct(values: readonly unknown[], line: Line): Library {
+  override construct(values: readonly unknown[], line: Line): RealValue {
     return this.#run(values, line, (real) => Reflect.construct(this.value as HostFunction, real));
   }
 
-  #run(values: readonly unknown[], line: Line, work: (real: unknown[]) => unknown): Library {
+  #run(values: readonly unknown[], line: Line, work: (real: unknown[]) => unknown): RealValue {
     this.assertInModule(line);
-    const handOver = new HandOver(this.name, line);
+    const handOver = new HandOver(this, line);
     const real = values.map((value) => handOver.realOf(value));
     const assertUnchanged = handOver.end();
     let result: unknown;
@@ -132,6 +173,51 @@ export class Library extends Foreign {
     }
     return this.derived(`${this.name}(…)`, result);
   }
+}
+
+/**
+ * What a module of Node.js itself exports, and everything that is read from it. Its functions reach the files, the network and other processes, so a check never calls one:
+ * the call of the app would happen for real. A library could call it too, so no library gets a function or an object of it.
+ */
+export class NodeValue extends RealValue {
+  readonly #module: string;
+
+  /** @param module what the import names, such as `node:fs` */
+  constructor(module: string, name: string, value: unknown) {
+    super(name, value);
+    this.#module = module;
+  }
+
+  protected get reason(): string {
+    return `the interpreter has no model for ${this.name}, which comes from the library "${this.#module}"`;
+  }
+
+  protected derived(name: string, value: unknown): NodeValue {
+    return new NodeValue(this.#module, name, value);
+  }
+
+  override call(_receiver: unknown, _values: readonly unknown[], line: Line): never {
+    return this.#refuseCall(line);
+  }
+
+  override construct(_values: readonly unknown[], line: Line): never {
+    return this.#refuseCall(line);
+  }
+
+  #refuseCall(line: Line): never {
+    this.assertInModule(line);
+    return refuse(`the interpreter does not call ${this.name} of the module "${this.#module}" of Node.js, because a check would do for real what it does${line.describe()}`);
+  }
+
+  override realFor(library: string, line: Line): unknown {
+    return isPlain(this.value) ? this.value : refuse(`the interpreter does not give ${this.name} of the module "${this.#module}" of Node.js to ${library}, which could call it${line.describe()}`);
+  }
+}
+
+/** What the app gets from a library. A library can pass on a module of Node.js or a function of one, and that stays a value of Node.js. */
+export function libraryValue(specifier: string, name: string, value: unknown): Library | NodeValue {
+  const module = nodeModuleOf(value);
+  return module === undefined ? new Library(specifier, name, value) : new NodeValue(module, name, value);
 }
 
 /** Whether a list has a foreign value as an element, or a list in it has. That value can be a list, and then a function that takes lists apart must not leave it whole. */
@@ -159,29 +245,31 @@ function looksOf(object: object): readonly unknown[] {
  * the library may not change its copy, and the app may not change its own object any more.
  */
 class HandOver {
-  readonly #library: string;
+  readonly #called: Library;
   readonly #line: Line;
   readonly #copies = new Map<object, object>();
 
-  constructor(library: string, line: Line) {
-    this.#library = library;
+  /** @param called the function of the library that gets the values */
+  constructor(called: Library, line: Line) {
+    this.#called = called;
     this.#line = line;
   }
 
   realOf(value: unknown): unknown {
-    if (value instanceof Foreign) return value.value;
+    if (value instanceof Library) return value.givenTo(this.#called, this.#line);
+    if (value instanceof Foreign) return value.realFor(this.#called.name, this.#line);
     if (typeof value === 'function') return this.#refuse('a function');
     if (typeof value !== 'object' || value === null) return value;
     const known = this.#copies.get(value);
     if (known) return known;
     const item = moduleState.objectOf(value);
     if (!item || types.isNativeError(value) || !(outsideOf(value) === 'plain' || isPlainDate(value))) return this.#refuse('an object that it cannot look into');
-    item.givenTo(this.#library);
+    item.givenTo(this.#called.name);
     return this.#copyOf(value);
   }
 
   #refuse(what: string): never {
-    return refuse(`the interpreter does not give ${what} to ${this.#library}${this.#line.describe()}`);
+    return refuse(`the interpreter does not give ${what} to ${this.#called.name}${this.#line.describe()}`);
   }
 
   /** The copy is known before its parts are copied, because an object can hold itself. */
@@ -216,7 +304,7 @@ class HandOver {
         const after = looksOf(copy);
         return after.length === looks.length && after.every((each, index) => Object.is(each, looks[index]));
       });
-      if (!isSame) refuse(`${this.#library} changes an object that the app gave it${this.#line.describe()}`);
+      if (!isSame) refuse(`${this.#called.name} changes an object that the app gave it${this.#line.describe()}`);
     };
   }
 }

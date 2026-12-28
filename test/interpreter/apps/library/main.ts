@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { alias, Item, List, STATUSES } from './schema.ts';
 
 export const app = new Hono();
-const started = secondsUp();
+const started = z.string().parse('started');
 const { env } = process;
 const port = process.env['PORT'];
 const later = setTimeout;

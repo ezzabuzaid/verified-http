@@ -146,6 +146,14 @@ class Calls {
     else if (!this.#countForInvariant()) refuse(`code that belongs to no run of a handler runs a loop, and nothing counts its turns${line.describe()}`);
   }
 
+  /**
+   * An error of the app reached a `catch` or a `finally`. Code can go on there as in JavaScript, but not in an invariant: it needs no error.
+   * An invariant that turns a mistake of its own into `false` would say that no row exists, and as an assumption that hides the bugs of every route.
+   */
+  caught({ value }: Thrown, line: Line): void {
+    if (executions.followed() === 'an invariant') refuse(`an error reached a "catch" or a "finally" of the invariant (${describeError(value)})${line.describe()}`);
+  }
+
   /** Takes one of the steps of the invariant that runs now. Gives false when none runs. */
   #countForInvariant(): boolean {
     if (executions.followed() !== 'an invariant') return false;

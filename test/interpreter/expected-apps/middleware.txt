@@ -1,0 +1,10 @@
+# The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
+# The interpreter does not follow the app as a whole: the interpreter does not follow "use" of the app (middleware.ts:22)
+UNKNOWN  | PROVED   | POST /right / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /bug / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /late/write / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /late/job / the done part never passes the total
+UNKNOWN  | PROVED   | POST /noted/right / the done part never passes the total
+UNKNOWN  | VIOLATED | POST /wrongly-noted/bug / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /below/bug / the done part never passes the total
+UNKNOWN  | UNKNOWN  | POST /left/write / the done part never passes the total
