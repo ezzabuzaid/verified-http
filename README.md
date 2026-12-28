@@ -119,7 +119,7 @@ flowchart TD
 1. A front end follows the handler on symbolic values[^3] and gives one path for each way through the code.
 2. For each path, the solver Z3 looks for a state and a request that break the invariant.
 3. The first front end (the executor, [src/check](src/check)) rewrites the code of the app and runs it; `npm run check` uses it, with the replay.
-4. The interpreter ([src/interpreter](src/interpreter), about 6,800 lines) reads the TypeScript tree instead, so Node.js runs no code of the app during the proof; today only the tests and `npm run compare:apps` use it.
+4. The interpreter ([src/interpreter](src/interpreter), about 7,400 lines) reads the TypeScript tree instead, so Node.js runs no code of the app during the proof; today only the tests and `npm run compare:apps` use it.
 5. The rule of doubt exists only in the interpreter: if it could not follow a part of an app, no route of that app is PROVED.
 
 ## What we learned
@@ -130,14 +130,15 @@ flowchart TD
 - **Real requests must judge the proofs.** `npm run compare:apps` covers 55 apps, 604 routes and 675 verdicts. The interpreter is stricter on 242 and follows more on 9, and a real request breaks each of those 9. In 3 more, the executor says PROVED and real requests break the route. No PROVED of the interpreter broke, in sequences of up to 3 requests.
 - **Random programs test the interpreter's JavaScript.** `npm run fuzz:async` compared 30,000 random async programs with Node.js and found 0 differences. The interpreter may also refuse a program, and that is no difference.
 - **The depth of the replay matters.** A depth of 3 missed a bug that needs 4 requests.
-- **Hono is small enough to model.** A model of about 18 rules gave the same statuses in the same order as Hono 5.0.6 on 400,000 random requests. It is a research program, not yet a part of the interpreter.
+- **Hono is small enough to model.** The interpreter does not run Hono. It holds a model of how Hono chains middleware, handlers and error handlers. A review program compared that model with Hono 5.0.6 on 38,607 random apps and 873,757 requests, and found no difference in the status or in the functions that ran. That program is not in the repository yet.
 
 ## Limits today
 
 > [!CAUTION]
 > `npm run check` still runs the first front end (the executor), which has no rule of doubt and known false PROVED verdicts. Nothing stops you from serving an app that has a VIOLATED or UNKNOWN route.
 
-- In the interpreter, middleware and sub-apps make the whole app UNKNOWN.
+- In the interpreter, sub-apps and a middleware that comes from a package, such as `cors()`, make the whole app UNKNOWN. A middleware of the app is followed. It may read a table, and it may not write one.
+- The fixed text of a route path may hold only letters, digits, `-`, `.`, `_` and `~`. Any other character makes the whole app UNKNOWN, because the two routers of Hono do not agree on such paths.
 - Only the JSON body is symbolic. A handler that reads the path, the query or a header is UNKNOWN.
 - `input()` in the example is a stand-in. The request side that the framework will use is `validate()` of `@sdk-it/hono`, with `c.var.input` in the handler.
 - A handler that waits for another service, a file or a timer is UNKNOWN.
@@ -150,7 +151,7 @@ It needs Node.js 26, which runs the TypeScript files as they are. The numbers on
 | Command                             | What it does                                                           | How long        |
 | ----------------------------------- | ---------------------------------------------------------------------- | --------------- |
 | `npm run typecheck`                 | Checks the types                                                       | about 3 seconds |
-| `npm test`                          | Runs 2,919 tests: 2,901 pass, 0 fail, and 18 are `todo` (known gaps)   | about 3 minutes |
+| `npm test`                          | Runs 3,119 tests: 3,101 pass, 0 fail, and 18 are `todo` (known gaps)   | about 3 minutes |
 | `npm run check -- examples/shop.ts` | Checks one app; a number after the file sets the depth of the replay   | about 3 seconds |
 | `npm run compare:apps`              | Compares the two front ends, and sends real requests where they differ | about 1 minute  |
 | `npm run fuzz`                      | Runs three generators of random programs                               | about 3 minutes |
@@ -162,7 +163,9 @@ It needs Node.js 26, which runs the TypeScript files as they are. The numbers on
 - [x] The comparison of both front ends with real requests
 - [x] `HTTPException` and `instanceof`
 - [x] `onError` and `notFound`
-- [ ] Middleware
+- [x] Middleware of the app: `app.use`, several functions in a route, `next()`
+- [ ] Values that a middleware passes on: `c.set`, `c.get`, `c.var`
+- [ ] A random comparison with the real Hono as a tool of the repository
 - [ ] Sub-apps
 - [ ] The other answers of the context, such as `c.text` and `c.redirect`
 - [ ] The rest of the rules of the model, such as one open store call at a time and optional fields of a body
