@@ -10,7 +10,7 @@ import type { OwnHandlers } from './own-handlers.ts';
 import { Pending } from './pending.ts';
 import { Rows } from './rows.ts';
 import { statusOf } from './status.ts';
-import { isTable } from './tables.ts';
+import { isTable, nameTables } from './tables.ts';
 import type { Line } from './tree.ts';
 import { isPrimitive, kindOf } from './values.ts';
 
@@ -59,11 +59,15 @@ function assertHasText(body: unknown, line: Line): void {
 
 /** `c.req`. */
 class RequestReader extends HostObject {
-  readonly #body: { readonly value: unknown } | undefined;
+  #body: { readonly value: unknown } | undefined;
 
-  constructor(body: { readonly value: unknown } | undefined) {
+  constructor() {
     super('c.req');
-    this.#body = body;
+  }
+
+  /** The `input()` of the route takes the body. The functions in front of it see the value only after their `next()`. */
+  accept(value: unknown): void {
+    this.#body = { value };
   }
 
   override call(key: string, values: readonly unknown[], line: Line): unknown {
@@ -74,26 +78,31 @@ class RequestReader extends HostObject {
     const { role } = calls;
     if (role === 'error handler' || role === 'notFound handler') return refuse(`the interpreter does not follow c.req.valid() in the ${role} of the app${line.describe()}`);
     // Every call gives the same object.
-    return this.#body ? this.#body.value : refuse(`the handler asks for c.req.valid('json'), and its route has no input()${line.describe()}`);
+    if (this.#body) return this.#body.value;
+    return refuse(`${role === 'middleware' ? "a middleware asks for c.req.valid('json'), and no input() in front of it read the body" : "the handler asks for c.req.valid('json'), and its route has no input()"}${line.describe()}`);
   }
 }
 
 /** The context `c` of one request. */
 export class Context extends HostObject {
   readonly #env: Readonly<Record<string, unknown>>;
-  readonly #request: RequestReader;
+  readonly #request = new RequestReader();
   readonly #handlers: OwnHandlers;
 
   /**
    * @param tables the tables by their names. A real `c.env` holds them and nothing else, so an app may ask for its names.
-   * @param body the value that the `input()` of the route gives, when it has one
    * @param handlers who answers `c.notFound()`
    */
-  constructor(tables: Readonly<Record<string, unknown>>, body: { readonly value: unknown } | undefined, handlers: OwnHandlers) {
+  constructor(tables: Readonly<Record<string, object>>, handlers: OwnHandlers) {
     super('c');
+    nameTables(tables);
     this.#env = tables;
-    this.#request = new RequestReader(body);
     this.#handlers = handlers;
+  }
+
+  /** The value of `c.req.valid('json')` from now on. */
+  accept(value: unknown): void {
+    this.#request.accept(value);
   }
 
   override read(key: string, line: Line): unknown {

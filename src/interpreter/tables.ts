@@ -97,16 +97,27 @@ function resultOf(name: unknown, line: Line, work: () => unknown): Result {
   }
 }
 
+/** The name of each table that a handler can get. */
+const tableNames = new WeakMap<object, string>();
+
+/** The tables of one run, by their names. */
+export function nameTables(tables: Readonly<Record<string, object>>): void {
+  for (const [name, table] of Object.entries(tables)) tableNames.set(table, name);
+}
+
 /** Only the handler of a route writes. A request that reaches no handler runs the other functions of the app too, and no proof looks at that request. */
-function assertMayWrite(name: unknown, line: Line): void {
+function assertMayWrite(table: SymbolicTable, method: unknown, line: Line): void {
   const { role } = calls;
-  if (role === 'error handler' || role === 'notFound handler') refuse(`the ${role} of the app calls ${String(name)}() of a table, and it may only read${line.describe()}`);
+  if (role === 'middleware') {
+    refuse(`a middleware calls ${String(method)}() of the table "${tableNames.get(table)}", and a middleware reads and decides: only the last function of a route writes, and only when it takes no next()${line.describe()}`);
+  }
+  if (role === 'error handler' || role === 'notFound handler') refuse(`the ${role} of the app calls ${String(method)}() of a table, and it may only read${line.describe()}`);
 }
 
 function callTable(table: SymbolicTable, name: unknown, { writes, answer }: TableCall, values: Values, line: Line): Pending {
   calls.startWork(`calls ${String(name)}() of a table`, line);
   if (writes) {
-    assertMayWrite(name, line);
+    assertMayWrite(table, name, line);
     calls.changeStore();
   }
   const pending = new Pending(

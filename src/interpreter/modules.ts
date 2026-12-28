@@ -7,7 +7,7 @@ import { describeError } from '../check/ending.ts';
 import { refuse } from '../check/execution.ts';
 import { calls, Frame } from './calls.ts';
 import { Thrown } from './completion.ts';
-import { frameworkExports } from './framework.ts';
+import { frameworkExports, honoFunctions } from './framework.ts';
 import { isAppFunction } from './functions.ts';
 import type { AppFunction } from './functions.ts';
 import { libraryValue, NodeValue } from './library.ts';
@@ -87,7 +87,7 @@ function isOfNode(specifier: string): boolean {
   return process.getBuiltinModule(specifier) !== undefined;
 }
 
-/** A package or a module of Node.js. The real one is loaded. */
+/** A package or a module of Node.js. The real one is loaded. A few functions of Hono are the ones of the interpreter. */
 class LibraryModule implements Exporter {
   readonly #specifier: string;
   readonly #exports: Readonly<Record<string, unknown>>;
@@ -104,7 +104,8 @@ class LibraryModule implements Exporter {
 
   exported(name: string): Binding | undefined {
     if (!Object.hasOwn(this.#exports, name)) return undefined;
-    const binding = this.#bindings.get(name) ?? new Fixed(() => this.#valueOf(name, this.#exports[name]));
+    const known = honoFunctions.get(this.#specifier)?.get(name);
+    const binding = this.#bindings.get(name) ?? new Fixed(() => known ?? this.#valueOf(name, this.#exports[name]));
     this.#bindings.set(name, binding);
     return binding;
   }

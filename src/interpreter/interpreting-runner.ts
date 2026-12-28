@@ -1,4 +1,5 @@
-import { GaveUp } from '../check/ending.ts';
+import * as z from 'zod';
+import { GaveUp, isLost } from '../check/ending.ts';
 import { Decisions, Execution, executions, refuse } from '../check/execution.ts';
 import type { FrontEnd, Route } from '../check/front-end.ts';
 import { Refusal } from '../check/refusal.ts';
@@ -7,69 +8,86 @@ import { SymbolicRequest } from '../check/symbolic-request.ts';
 import { SymbolicRun } from '../check/symbolic-run.ts';
 import type { Smt } from '../smt/smt.ts';
 import { SymbolicDatabase } from '../store/symbolic/symbolic-database.ts';
-import { Thrown } from './completion.ts';
-import { Answer, Context } from './context.ts';
-import { nextHandler } from './framework.ts';
-import { callHandler } from './functions.ts';
-import { unreadableBody } from './http-exception.ts';
+import { ChainRun } from './chain-run.ts';
+import type { Body } from './chain-run.ts';
+import { chainOf, unroutedChainOf } from './chain.ts';
+import type { Chain, Obstacle } from './chain.ts';
+import { Context } from './context.ts';
 import { readInput } from './input.ts';
 import type { InterpretedApp } from './interpreted-app.ts';
 import { moduleState } from './module-state.ts';
-import type { Registration } from './registration.ts';
+import { MiddlewareRegistration, RouteRegistration } from './registrations.ts';
+import type { AnyRegistration, Entry, InputEntry } from './registrations.ts';
 import { evaluateInvariant } from './rows.ts';
 import { OtherCodeRan, StateRule } from './state-rule.ts';
 
 /** The most paths that a route may have. `SymbolicRunner` stops there too. */
 const MOST_PATHS = 256;
 
-/** Why the interpreter does not follow a route at all, whatever its handler does. */
-function obstacleOf(route: Registration, all: readonly Registration[]): string | undefined {
-  const other = all.find((each) => each !== route && each.meets(route));
-  if (other) return `a request can match ${route.describe()}${route.line.describe()} and ${other.describe()}${other.line.describe()}, and the interpreter does not follow which of them answers`;
-  // Such a request has no body, and the schema judges an empty value before the handler runs.
-  if (route.method === 'GET' && route.input) return `the interpreter does not follow a GET route with an input()${route.line.describe()}`;
-  return undefined;
-}
-
-/** One kind of request: who answers it, and what happens to an error on the way. */
+/** One kind of request: the functions that it meets, and what its body is for the `input()` among them. */
 interface RequestKind {
-  /** The value that `input()` gives, when the request reaches one that accepts its body. */
-  readonly bodyOf: (request: SymbolicRequest) => { readonly value: unknown } | undefined;
-  readonly answer: (context: Context) => Answer;
-  /**
-   * How often Hono asks an error handler that throws each time, before the request fails.
-   * An error that leaves the error handler goes on to the function in front, and at last to the request as a whole, and each of them asks again. A route without an `input()` has one function, and Hono asks once.
-   */
-  readonly mostErrors: number;
+  readonly chain: Chain | Obstacle;
+  /** Gives nothing for a chain without an `input()`. */
+  readonly bodyOf: (request: SymbolicRequest) => Body | undefined;
 }
 
-/** Hono throws in `input()`, before the schema sees the body. */
-function withUnreadableBody(message: string): RequestKind {
-  return {
-    bodyOf: () => undefined,
-    answer: () => {
-      throw new Thrown(unreadableBody(message));
-    },
-    mostErrors: 2,
-  };
+function inputIn(entries: readonly Entry[]): InputEntry | undefined {
+  return entries.find((entry) => entry.kind === 'input');
 }
 
-/** Interprets the handler of a route on symbolic values, once for each path through it. Node.js runs no code of the app. */
+/** A body that stands for every one that the schema allows. */
+function acceptedBody(request: SymbolicRequest, { schema }: InputEntry): Body {
+  return { kind: 'accepted', value: readInput(request, schema) };
+}
+
+/** The requests to a route whose body its `input()` accepts, or all of them when it has none. */
+function requestsTo(route: RouteRegistration, all: readonly AnyRegistration[]): RequestKind {
+  const chain = chainOf(route, all);
+  const input = inputIn(chain.kind === 'chain' ? chain.entries : route.entries);
+  if (!input) return { chain, bodyOf: () => undefined };
+  // Such a request has no body, and the schema judges an empty value before the handler runs.
+  if (route.method === 'GET') {
+    const refused: Obstacle = { kind: 'obstacle', reason: `the interpreter does not follow a GET route with an input()${route.line.describe()}` };
+    // When the chain is an obstacle itself, its reason stays.
+    return { chain: chain.kind === 'chain' ? refused : chain, bodyOf: () => undefined };
+  }
+  // A refused route has its body too when that can be read, because the replay takes its requests from it.
+  return { chain, bodyOf: (request) => acceptedBody(request, input) };
+}
+
+/** What `input()` can do with a body beside accepting it, by what a reason calls such a body. */
+const OTHER_BODIES: ReadonlyMap<string, Body> = new Map<string, Body>([
+  ['whose body is no JSON', { kind: 'unreadable', message: 'Malformed JSON in request body' }],
+  ['with a content type that is no single one', { kind: 'unreadable', message: 'Invalid Content-Type' }],
+  ['whose body its input() refuses', { kind: 'refused' }],
+]);
+
+/** An `input()` at the front of a route. More functions stand behind it. */
+const INPUT_IN_FRONT: Chain = { kind: 'chain', entries: [{ kind: 'input', schema: z.object({}) }], behind: 'something' };
+
+/** Interprets the functions that a request meets on symbolic values, once for each path through them. Node.js runs no code of the app. */
 export class InterpretingRunner implements FrontEnd {
   readonly #smt: Smt;
   readonly #app: InterpretedApp;
-  readonly #rule: StateRule;
+  readonly #kinds: ReadonlyMap<RouteRegistration, RequestKind>;
+  /** The functions that some request reached. */
+  readonly #reached = new Set<Entry>();
+  /** Whether a path was not followed to its end. Then the app is in doubt already, and a function that nobody reached can stand behind that end. */
+  #hasLostPath = false;
+  readonly #rule: StateRule<RouteRegistration>;
 
   /** It follows every path of every route once, so that each verdict knows whether the app has code that nobody followed. */
   constructor(smt: Smt, app: InterpretedApp) {
     this.#smt = smt;
     this.#app = app;
-    this.#rule = new StateRule(app.registrations, app.unread, (route) => this.#eachPath(route, obstacleOf(route, app.registrations)), this.#withoutHandler());
+    const routes = app.registrations.filter((each) => each instanceof RouteRegistration);
+    this.#kinds = new Map(routes.map((route) => [route, requestsTo(route, app.registrations)]));
+    this.#rule = new StateRule(routes, app.unread, (route) => this.#pathsOf(this.#kindOf(route)), this.#others());
   }
 
-  /** Each method and path once. Two registrations of the same one give one route, which is UNKNOWN. */
+  /** Each method and path once. The first of two registrations of the same one answers, or the route is UNKNOWN. */
   get routes(): readonly Route[] {
-    return [...new Map(this.#app.registrations.map((each) => [each.describe(), each])).values()].map(({ method, path }) => ({ method, path }));
+    return [...new Map(this.#kinds.keys().map((each) => [each.describe(), each])).values()].map(({ method, path }) => ({ method, path }));
   }
 
   /** The invariants as the prover calls them. One that reads something which a request may change is refused. */
@@ -86,13 +104,20 @@ export class InterpretingRunner implements FrontEnd {
   }
 
   async *paths({ method, path }: Route): AsyncGenerator<SymbolicRun> {
-    const route = this.#app.registrations.find((each) => each.method === method && each.path === path);
+    const route = this.#kinds.keys().find((each) => each.method === method && each.path === path);
     if (!route) throw new TypeError(`the app has no route ${method} ${path}`);
+    const kind = this.#kindOf(route);
     // A route with one refused path is UNKNOWN, so the prover need not see the others.
     const refusal = this.#rule.refusalOf(route);
-    yield* this.#eachPath(route, refusal);
+    yield* this.#pathsOf(refusal === undefined ? kind : { ...kind, chain: { kind: 'obstacle', reason: refusal } });
     const doubt = this.#rule.doubtAbout(route);
     if (refusal === undefined && doubt !== undefined) yield this.#pathBehind(doubt);
+  }
+
+  #kindOf(route: RouteRegistration): RequestKind {
+    const kind = this.#kinds.get(route);
+    if (!kind) throw new TypeError(`the app has no route ${route.describe()}`);
+    return kind;
   }
 
   /** The path of a request that comes after code which nobody followed. Nothing is known of it, not even its body, so the solver finds it possible for every route. */
@@ -101,50 +126,61 @@ export class InterpretingRunner implements FrontEnd {
     return new SymbolicRun(this.#smt, execution, new SymbolicDatabase(this.#app.schema, this.#smt, execution), new SymbolicRequest(this.#smt), new OtherCodeRan(doubt));
   }
 
-  /**
-   * The requests that run code of the app and reach no handler, by what a reason calls them.
-   * A body that `input()` refuses is not here: the framework answers it with a 400, and no code of the app runs.
-   */
-  #withoutHandler(): ReadonlyMap<string, Iterable<SymbolicRun>> {
-    const { handlers } = this.#app;
-    return new Map([
-      ['a request whose body is no JSON', this.#pathsOf(withUnreadableBody('Malformed JSON in request body'))],
-      ['a request with a content type that is no single one', this.#pathsOf(withUnreadableBody('Invalid Content-Type'))],
-      ['a request to a path without a route', this.#pathsOf({ bodyOf: () => undefined, answer: (context) => handlers.answerNotFound(context), mostErrors: 1 })],
-    ]);
+  /** The requests that run code of the app and get no verdict, by what a reason calls them, and then each function that no request reached. */
+  *#others(): Generator<readonly [string, Iterable<SymbolicRun>]> {
+    for (const [name, body] of OTHER_BODIES) {
+      // The framework answers a refused body with a 400, and without a function in front of the `input()` no code of the app runs.
+      if (body.kind === 'unreadable') yield [`a request ${name}`, this.#pathsOf({ chain: INPUT_IN_FRONT, bodyOf: () => body })];
+      for (const [route, { chain }] of this.#kinds) {
+        if (chain.kind === 'chain' && chain.entries[0]?.kind !== 'input' && inputIn(chain.entries)) yield [`a request to ${route.describe()} ${name}`, this.#pathsOf({ chain, bodyOf: () => body })];
+      }
+    }
+    yield ['a request to a path without a route', this.#pathsOf({ chain: { kind: 'chain', entries: [], behind: 'nothing' }, bodyOf: () => undefined })];
+    const { registrations } = this.#app;
+    const middlewareByPath = new Map(registrations.filter((one) => one instanceof MiddlewareRegistration).map((one) => [one.path, one]));
+    for (const each of middlewareByPath.values()) {
+      yield [`a request to ${each.path} without a route`, this.#pathsOf({ chain: unroutedChainOf(each, registrations), bodyOf: () => undefined })];
+    }
+    if (!this.#hasLostPath) for (const registration of registrations) yield* this.#unreachedOf(registration);
   }
 
-  /** @param obstacle why the handler is not followed. Then there is one path, which gives up. */
-  #eachPath(route: Registration, obstacle: string | undefined): Generator<SymbolicRun> {
-    return this.#pathsOf({
-      // A refused route has its body too when that can be read, because the replay takes its requests from it.
-      bodyOf: (request) => (route.input && route.method !== 'GET' ? { value: readInput(request, route.input) } : undefined),
-      answer: (context) => {
-        if (obstacle !== undefined) return refuse(obstacle);
-        const answer = callHandler(route.handler, [context, nextHandler]);
-        return answer instanceof Answer ? answer : refuse(`the handler gives something else than the answer of c.json()${route.line.describe()}`);
-      },
-      mostErrors: route.input ? 3 : 1,
-    });
+  /** The functions of one registration that no request reached, each of them alone, behind the `input()` that stands in front of it. */
+  *#unreachedOf(registration: AnyRegistration): Generator<readonly [string, Iterable<SymbolicRun>]> {
+    const { entries } = registration;
+    const name = registration instanceof RouteRegistration ? `the function of ${registration.describe()}` : registration.describe();
+    for (const [index, entry] of entries.entries()) {
+      if (entry.kind === 'input' || this.#reached.has(entry)) continue;
+      const input = inputIn(entries.slice(0, index));
+      const chain: Chain = { kind: 'chain', entries: input ? [input, entry] : [entry], behind: 'nothing' };
+      yield [`${name}, which no request reaches,`, this.#pathsOf({ chain, bodyOf: (request) => input && acceptedBody(request, input) })];
+    }
   }
 
-  *#pathsOf(kind: RequestKind): Generator<SymbolicRun> {
+  *#pathsOf({ chain, bodyOf }: RequestKind): Generator<SymbolicRun> {
     for (let decisions: Decisions | undefined = new Decisions(), count = 1; decisions; count += 1) {
       const execution: Execution = new Execution(this.#smt, decisions, this.#smt.int('now'));
       const database = new SymbolicDatabase(this.#app.schema, this.#smt, execution);
       const request = new SymbolicRequest(this.#smt);
-      const status = executions.run(execution, () => this.#statusOf(execution, kind, () => new Context(database.tables(), kind.bodyOf(request), this.#app.handlers)));
+      const status = executions.run(execution, () =>
+        this.#statusOf(execution, () => {
+          const context = new Context(database.tables(), this.#app.handlers);
+          const body = bodyOf(request);
+          if (chain.kind === 'obstacle') return refuse(chain.reason);
+          return new ChainRun(chain, body, context, this.#app.handlers, execution, this.#reached).answer()?.status;
+        }),
+      );
       const judged = execution.judge(new Response(null, { status }));
       const ending = judged instanceof GaveUp || count < MOST_PATHS ? judged : new GaveUp(`the handler has more than ${MOST_PATHS} paths`);
+      this.#hasLostPath ||= isLost(ending);
       decisions = ending instanceof GaveUp ? undefined : execution.nextDecisions();
       yield new SymbolicRun(this.#smt, execution, database, request, ending);
     }
   }
 
   /** The status of the answer. The host undoes a request with 500 or more, and one that fails. */
-  #statusOf(execution: Execution, kind: RequestKind, contextOf: () => Context): number {
+  #statusOf(execution: Execution, work: () => number | undefined): number {
     try {
-      return this.#answer(execution, kind, contextOf())?.status ?? 500;
+      return work() ?? 500;
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       execution.failed(error);
@@ -152,22 +188,5 @@ export class InterpretingRunner implements FrontEnd {
     } finally {
       execution.close();
     }
-  }
-
-  /** Gives nothing when the error handler throws each time that Hono asks it. */
-  #answer(execution: Execution, { answer, mostErrors }: RequestKind, context: Context): Answer | undefined {
-    let work = (): Answer => answer(context);
-    for (let asked = 0; asked <= mostErrors; asked += 1) {
-      try {
-        return work();
-      } catch (error) {
-        if (!(error instanceof Thrown)) throw error;
-        const { value } = error;
-        // The run hears of the error first. Else an error handler that answers 500 for everything makes a request that is undone out of an error that nobody meant.
-        execution.failed(value);
-        work = () => this.#app.handlers.answerError(value, context);
-      }
-    }
-    return undefined;
   }
 }

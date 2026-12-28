@@ -13,7 +13,6 @@ void test('framework: the interpreter knows each export of the framework, and no
 // The app is known as a whole, or not at all: each of these can change what the routes do.
 void test.each(
   [
-    { form: 'app.use(async (c: any, next: any) => { await next(); });', reason: 'the interpreter does not follow "use" of the app' },
     { form: "app.route('/more', app);", reason: 'the interpreter does not follow "route" of the app' },
     { form: "app.all('/all', (c) => c.json({}));", reason: 'the interpreter does not follow "all" of the app' },
     { form: "app.on('PURGE', '/on', (c) => c.json({}));", reason: 'the interpreter does not follow "on" of the app' },
@@ -28,11 +27,12 @@ void test.each(
     { form: 'new (app as any)();', reason: 'the interpreter does not follow this use of the app' },
     { form: '(app as any).handler = 1;', reason: 'the interpreter does not follow this use of the app' },
     { form: 'z.literal(app as any);', reason: 'the interpreter does not give the app to zod.literal' },
-    { form: "app.post('/two', (c, next) => next(), (c) => c.json({}));", reason: 'the interpreter follows a route only with at most one input() and one function of the app, and POST /two has something else, such as a middleware' },
-    { form: "import { cors } from 'hono/cors'; app.post('/cors', cors(), (c) => c.json({}));", reason: 'the interpreter follows a route only with at most one input() and one function of the app, and POST /cors has something else, such as a middleware' },
-    { form: "app.post('/inputs', input(z.object({})), input(z.object({})), (c) => c.json({}));", reason: 'the interpreter follows a route only with at most one input() and one function of the app, and POST /inputs has something else, such as a middleware' },
-    { form: "app.post('/late', (c) => c.json({}), input(z.object({})) as any);", reason: 'the interpreter follows a route only with at most one input() and one function of the app, and POST /late has something else, such as a middleware' },
-    { form: "app.post('/none');", reason: 'the interpreter follows a route only with at most one input() and one function of the app, and POST /none has something else, such as a middleware' },
+    ...[
+      { path: '/inputs', parts: ', input(z.object({})), input(z.object({})), (c) => c.json({})' },
+      { path: '/late', parts: ', (c) => c.json({}), input(z.object({})) as any' },
+      { path: '/none', parts: '' },
+      { path: '/list', parts: ', [(c: any) => c.json({})] as any' },
+    ].map(({ path, parts }) => ({ form: `app.post('${path}'${parts});`, reason: `the interpreter follows a route only with functions of the app and at most one input() in front of the last one, and POST ${path} has something else` })),
     { form: "app.post(['/a', '/b'] as any, (c) => c.json({}));", reason: 'the interpreter follows app.post() only with a path that is a text and starts with "/"' },
     { form: 'app.post((c: any) => c.json({}));', reason: 'the interpreter follows app.post() only with a path that is a text and starts with "/"' },
     { form: "app.post('tasks', (c) => c.json({}));", reason: 'the interpreter follows app.post() only with a path that is a text and starts with "/"' },
@@ -99,29 +99,40 @@ void test('routes: a route and its handler can stand in another file', async () 
   assert.deepEqual(proof, { 'POST /bug': 'VIOLATED', 'POST /right': 'PROVED' });
 });
 
-// Hono gives a request to the first route that matches it.
+const SHARED = ['shared', 'shared', 'beside one that is not followed'];
+const SEPARATE = ['PROVED', 'PROVED', 'PROVED'];
+/** Nobody knows whether a request comes past the first route, so only the second one is refused. */
+const UNCLEAR = ['beside one that is not followed', 'shared', 'beside one that is not followed'];
+
+// Hono gives a request to the first route that matches it. That route ends the request when its function cannot get `next`.
 void test.each(
   [
-    { first: '/a', second: '/a', isShared: true },
-    { first: '/a/:id', second: '/a/b', isShared: true },
-    { first: '/a/b', second: '/a/:id', isShared: true },
-    { first: '/a/:id', second: '/:name/b', isShared: true },
-    { first: '/a/*', second: '/a', isShared: true },
-    { first: '/*', second: '/a/b/c', isShared: true },
-    { first: '/a/:id?', second: '/a', isShared: true },
-    { first: '/a/:id{[0-9]+}', second: '/a/b', isShared: true },
-    { first: '/a/:id', second: '/a', isShared: false },
-    { first: '/a/:id', second: '/b/:id', isShared: false },
-    { first: '/a', second: '/a/', isShared: false },
-  ],
-  ({ first, second, isShared }) =>
-    test(`routes: ${first} and ${second} ${isShared ? 'can match one request, so both are UNKNOWN' : 'never match one request'}`, async () => {
-      const proof = await proofOf(`app.post('${first}', (c) => c.json({}));\napp.post('${second}', (c) => c.json({}));\napp.get('${second}', (c) => c.json({}));`);
+    { first: '/a', second: '/a', ends: SEPARATE, goesOn: SHARED },
+    { first: '/a/:id', second: '/a/b', ends: SEPARATE, goesOn: SHARED },
+    { first: '/a/b', second: '/a/:id', ends: SEPARATE, goesOn: SHARED },
+    { first: '/a/:id', second: '/:name/b', ends: SEPARATE, goesOn: SHARED },
+    { first: '/a/*', second: '/a', ends: SEPARATE, goesOn: SHARED },
+    { first: '/a', second: '/a/*', ends: SEPARATE, goesOn: SHARED },
+    { first: '/*', second: '/a/b/c', ends: SEPARATE, goesOn: SHARED },
+    { first: '/a/:id?', second: '/a', ends: UNCLEAR, goesOn: SHARED },
+    { first: '/a/:id{[0-9]+}', second: '/a/b', ends: UNCLEAR, goesOn: SHARED },
+    { first: '/a/7', second: '/a/:id{7}', ends: UNCLEAR, goesOn: SHARED },
+    { first: '/a/:id/*', second: '/a/*', ends: UNCLEAR, goesOn: SHARED },
+    { first: '/a/:id', second: '/a', ends: SEPARATE, goesOn: SEPARATE },
+    { first: '/a/:id', second: '/b/:id', ends: SEPARATE, goesOn: SEPARATE },
+    { first: '/a', second: '/a/', ends: SEPARATE, goesOn: SEPARATE },
+  ].flatMap(({ first, second, ends, goesOn }) => [
+    { first, second, parameters: 'c', expected: ends },
+    { first, second, parameters: 'c, _next', expected: goesOn },
+  ]),
+  ({ first, second, parameters, expected }) =>
+    test(`routes: ${first} in front of ${second}, when the first function gets (${parameters}): ${expected.join(', ')}`, async () => {
+      const proof = await proofOf(`app.post('${first}', (${parameters}) => c.json({}));\napp.post('${second}', (c) => c.json({}));\napp.get('${second}', (c) => c.json({}));`);
 
       assert.ok(typeof proof === 'object');
       const kindOf = (verdict = ''): string => (verdict.startsWith('UNKNOWN: a request can match') ? 'shared' : verdict.endsWith(EVERY_ROUTE) ? 'beside one that is not followed' : verdict);
       const kinds = [`POST ${first}`, `POST ${second}`, `GET ${second}`].map((route) => kindOf(proof[route]));
-      assert.deepEqual(kinds, isShared ? ['shared', 'shared', 'beside one that is not followed'] : ['PROVED', 'PROVED', 'PROVED']);
+      assert.deepEqual(kinds, expected);
     }),
 );
 
@@ -138,7 +149,6 @@ void test.each(
     { body: 'await c.executionCtx;', reason: 'the interpreter has no model for "c.executionCtx"' },
     { body: "c.req.valid('json');", reason: "the handler asks for c.req.valid('json'), and its route has no input()" },
     { body: "c.req.valid('query');", reason: "the interpreter follows only c.req.valid('json')" },
-    { body: 'await next();', reason: 'the interpreter does not follow this use of the second value of a handler, which leads to the next handler' },
     { body: 'if (next === undefined) await wrong(c);', reason: 'the interpreter does not follow this use of the second value of a handler, which leads to the next handler' },
     { body: 'app.post;', reason: 'the interpreter does not follow this use of the app' },
     { body: "import('node:os');", reason: 'the interpreter does not read ImportKeyword' },
@@ -146,7 +156,9 @@ void test.each(
   ],
   ({ body, reason }) =>
     test(`context: ${body} is refused`, async () => {
-      const proof = await proofOf(`import { HTTPException } from 'hono/http-exception'; app.post('/bug', async (c: any, next: any) => {\n${body} return c.json({}); });`);
+      // A function that takes `next` is a middleware.
+      const parameters = body.includes('next') ? 'c: any, next: any' : 'c: any';
+      const proof = await proofOf(`import { HTTPException } from 'hono/http-exception'; app.post('/bug', async (${parameters}) => {\n${body} return c.json({}); });`);
 
       assert.deepEqual(proof, { 'POST /bug': `UNKNOWN: ${reason} (main.ts:3)` });
     }),

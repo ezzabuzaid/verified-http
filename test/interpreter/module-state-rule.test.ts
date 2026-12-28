@@ -49,7 +49,7 @@ void test.each(
     { writer: 'a function that is not read', code: "let state = 0;\nconst raise = () => { class A {} state += 1; };", because: 'the interpreter does not read a function of the app, because the interpreter does not read ClassDeclaration (main.ts:3)' },
     { writer: 'a handler behind a name that has no model', code: "let state = 0;\napp.post('/writes', (c) => { c.req.path; state += 1; return c.json({}); });", because: 'the interpreter does not follow POST /writes to its end, because the interpreter has no model for "c.req.path" (main.ts:3)' },
     { writer: 'a GET route with an input', code: "let state = 0;\napp.get('/writes', input(z.object({})), (c) => { state += 1; return c.json({}); });", because: 'the interpreter does not follow a GET route with an input()' },
-    { writer: 'one of two routes with one path', code: "let state = 0;\napp.post('/writes', (c) => c.json({})); app.post('/writes', (c) => { state += 1; return c.json({}); });", because: 'a request can match' },
+    { writer: 'one of two routes with one path', code: "let state = 0;\napp.post('/writes', (_c, next) => next()); app.post('/writes', (c) => { state += 1; return c.json({}); });", because: 'a request can match' },
     { writer: 'a route whose input is not read', code: "let state = 0;\napp.post('/writes', input(z.array(z.int32())), (c) => { state += 1; return c.json({}); });", because: 'the input is no z.object()' },
     { writer: 'code behind an error that nobody meant', code: "let state = 0;\napp.post('/writes', (c) => { const none: any = undefined; none.a; state += 1; return c.json({}); });", because: 'an error that no "throw" of the app made ended the handler' },
     // Only the last one of 512 paths writes.

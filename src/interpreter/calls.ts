@@ -26,7 +26,7 @@ export function isFullStack(error: unknown): boolean {
 }
 
 /** What Hono calls a function of the app for. */
-export type Role = 'handler' | 'error handler' | 'notFound handler';
+export type Role = 'handler' | 'middleware' | 'error handler' | 'notFound handler';
 
 /** One call of a function of the app. It knows each promise that its code got from a call and that is still closed: neither awaited nor returned. */
 export class Frame {
@@ -220,6 +220,12 @@ class Calls {
    */
   startWork(act: string, line: Line): void {
     this.#condition?.refuseTo(act, line);
+  }
+
+  /** A function of the app calls `next()`. A real request calls it once for each row of a loop over rows, and never for an empty table. */
+  goOn(line: Line): void {
+    this.startWork('calls next()', line);
+    if (this.#rowFrames.length > 0) refuse(`a loop over rows calls next(), and the check runs the body of the loop once for all rows${line.describe()}`);
   }
 
   /** The app writes to the store. What the store allows inside a loop over rows is its own decision. */

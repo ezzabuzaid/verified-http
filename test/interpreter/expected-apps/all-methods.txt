@@ -1,5 +1,5 @@
 # The label of each route and each invariant: the interpreter, and then the executor. `node test/interpreter/accept-apps.ts` writes this file.
-# The interpreter does not follow the app as a whole: the interpreter does not follow "use" of the app (all-methods.ts:17)
+# The interpreter does not follow the app as a whole: the interpreter does not follow "all" of the app (all-methods.ts:19)
 UNKNOWN  | VIOLATED | GET /bug / the done part never passes the total
 UNKNOWN  | VIOLATED | POST /bug / the done part never passes the total
 UNKNOWN  | VIOLATED | PUT /bug / the done part never passes the total

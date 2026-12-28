@@ -42,6 +42,11 @@ export abstract class Foreign {
     if (!moduleState.isLoading) this.refuseUse(line);
   }
 
+  /** The value stands where the code calls it, and it is no argument and in no variable there. A request may call only what says so. */
+  assertCallable(line: Line): void {
+    this.assertInModule(line);
+  }
+
   abstract property(key: string, line: Line): Foreign;
 
   /** The call `value[key](…)`. */
@@ -128,6 +133,12 @@ export class Library extends RealValue {
 
   protected derived(name: string, value: unknown): RealValue {
     return libraryValue(this.#specifier, name, value);
+  }
+
+  /** Refuses the value as a function in the chain of a request: nobody follows what the code of a package does there. */
+  refuseInChain(line: Line): never {
+    const setting = this.#specifier === 'hono/cors' ? 'CORS is a setting of the framework, and ' : '';
+    return refuse(`${setting}the interpreter does not follow ${this.name}, a middleware of the package "${this.#specifier}"${line.describe()}`);
   }
 
   /** Whether the value comes from zod. What the interpreter reads of a schema is true only for those. */

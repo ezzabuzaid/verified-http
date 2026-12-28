@@ -213,7 +213,7 @@ function calleeOf(callee: Expression, scope: Scope): Callee {
     if (found.kind === 'value') endWhenMissing(found.called, callee.line);
     return found;
   }
-  if (callee.kind !== 'member') return { kind: 'value', called: evaluate(callee, scope), receiver: undefined };
+  if (callee.kind !== 'member') return { kind: 'value', called: evaluateCalled(callee, scope), receiver: undefined };
   const receiver = evaluateObject(callee, scope);
   const name = evaluate(callee.name, scope);
   const method = methodOf(receiver, name);
@@ -331,8 +331,21 @@ function awaitAll(list: Expression, scope: Scope, line: Line): unknown {
  * In a request it is no value from outside the app either, whatever the code wants to do with it.
  */
 export function evaluate(expression: Expression, scope: Scope): unknown {
-  const value = evaluatePending(expression, scope);
+  const value = evaluateOpen(expression, scope);
   if (value instanceof Foreign) value.assertInModule(expression.line);
+  return value;
+}
+
+/** The value of `f` in the call `f(…)`. */
+function evaluateCalled(expression: Expression, scope: Scope): unknown {
+  const value = evaluateOpen(expression, scope);
+  if (value instanceof Foreign) value.assertCallable(expression.line);
+  return value;
+}
+
+/** The value of an expression that is no promise. */
+function evaluateOpen(expression: Expression, scope: Scope): unknown {
+  const value = evaluatePending(expression, scope);
   // Only a call of this function can have left a promise in the value, and then the promise is still closed.
   if (calls.current?.hasClosed && holdsPending(value)) {
     refuse(`the interpreter follows a promise only in "await", in the "return" of an async function and in "await Promise.all(list)"${expression.line.describe()}`);
