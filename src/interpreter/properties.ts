@@ -13,6 +13,7 @@ import { isIterator, LONGEST_LIST } from './looks.ts';
 import { moduleState } from './module-state.ts';
 import { nativeTable } from './native-table.ts';
 import type { NativeFunction } from './native-table.ts';
+import { RequestValues } from './request-values.ts';
 import { Rows } from './rows.ts';
 import { ModuleNamespace } from './scope.ts';
 import { isTable } from './tables.ts';
@@ -222,13 +223,15 @@ export function changeModuleObject(object: unknown, line: Line): void {
  * An object that the interpreter cannot look into can have one too.
  */
 export function assertNotThenable(value: unknown, line: Line): void {
-  // Neither the context of a request nor its answer has a `then`.
+  const refuseThen = (): never => refuse(`an object with a function "then" stands where JavaScript calls that function${line.describe()}`);
+  if (value instanceof RequestValues && value.isThenable) refuseThen();
+  // No other object of the host has a `then`.
   if (typeof value !== 'object' || value === null || asSymbolic(value) || nativeTable.holder(value) || value instanceof HostObject) return;
   const outside = outsideOf(value);
   if (outside === 'unknown value' || isPlainDate(value) || isIterator(value) || value instanceof Rows) return;
   if (outside !== 'plain') refuse(`the interpreter does not know whether ${describe(value)} is a promise${line.describe()}`);
   const then = ownReading(value, 'then');
-  if (then && (then.kind !== 'value' || typeof then.value === 'function')) refuse(`an object with a function "then" stands where JavaScript calls that function${line.describe()}`);
+  if (then && (then.kind !== 'value' || typeof then.value === 'function')) refuseThen();
 }
 
 /** `object[key] = value`. */
@@ -302,6 +305,8 @@ export function hasProperty(object: unknown, key: unknown, line: Line): boolean 
 /** Refuses a value that a pattern such as `{ a }` cannot take apart. */
 export function assertHasProperties(value: unknown, line: Line): void {
   if (value instanceof Foreign) return value.assertInModule(line);
+  // `const { user } = c.var` reads one name, as `c.var.user` does.
+  if (value instanceof RequestValues) return;
   use(value, line);
   // The words of the error that JavaScript throws for null hold the code of the pattern.
   if (value === null || value === undefined || asSymbolic(value)) refuse(`the interpreter does not take ${kindOf(value)} apart${line.describe()}`);

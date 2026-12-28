@@ -139,8 +139,9 @@ void test.each(
 // The body of a handler that gets the context `c`. Each one is refused with the name that it uses.
 void test.each(
   [
-    ...['req.path', 'req.raw', 'req.method', 'req.url', 'var', 'res', 'error', 'event', 'json', 'req.valid'].map((name) => ({ body: `if (c.${name}) await wrong(c);`, reason: `the interpreter has no model for "c.${name}"` })),
-    ...["req.param('id')", "req.query('id')", "req.header('id')", 'req.json()', 'req.text()', "get('user')", "set('user', 1)", "text('a')", "html('a')", 'body(null)', "redirect('/')", 'status(500)', "header('a', 'b')"].map((call) => ({ body: `c.${call};`, reason: `the interpreter has no model for "c.${call.split('(')[0]}"` })),
+    { body: 'if (c.var) await wrong(c);', reason: 'the interpreter follows c.var only where the code reads a name of it, such as c.var.user' },
+    ...['req.path', 'req.raw', 'req.method', 'req.url', 'res', 'error', 'event', 'json', 'req.valid'].map((name) => ({ body: `if (c.${name}) await wrong(c);`, reason: `the interpreter has no model for "c.${name}"` })),
+    ...["req.param('id')", "req.query('id')", "req.header('id')", 'req.json()', 'req.text()', "text('a')", "html('a')", 'body(null)', "redirect('/')", 'status(500)', "header('a', 'b')"].map((call) => ({ body: `c.${call};`, reason: `the interpreter has no model for "c.${call.split('(')[0]}"` })),
     { body: 'const { json } = c;', reason: 'the interpreter has no model for "c.json"' },
     { body: 'const { env, ...others } = c;', reason: 'the interpreter does not spread an object of a class into an object' },
     { body: "if ('user' in c) await wrong(c);", reason: 'the interpreter does not ask which names an object of a class has' },

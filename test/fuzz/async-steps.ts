@@ -1,11 +1,12 @@
 import type { Random } from './random.ts';
 
-const READS = ['n', 'list.length', 'list[0]', 'obj.a', 'x', '(box.own ?? [9]).length', '(box.o ?? obj).a', 'see()'];
+const READS = ['n', 'list.length', 'list[0]', 'obj.a', 'x', '(box.own ?? [9]).length', '(box.o ?? obj).a', 'see()', "c.get('k')", 'c.var.k'];
 
 /** The ways to write to the state that all functions of a program share. */
 const WRITES = [
   'n += 1', 'n = n * 2', 'list.push(n)', 'list.unshift(x)', 'list.pop()', 'obj.a += 1', 'delete obj.b', 'bump()', 'list.sort((a, b) => b - a)', 'list[0] = 8', 'list.length = 0', 'Object.assign(obj, { a: 5 })',
   '[obj.a, n] = [n, obj.a]', '({ a: n } = obj)', 'n ||= 3', 'obj.a &&= 4', '{ const [q = 0] = steps; n2(q); }', 'out(Array.from(steps).length)', 'for (n of [6, 7]);', 'for (obj.a of [3]);',
+  "c.set('k', n)", "c.set('k', c.get('k') + 1)", "c.set('k', c.var.k * 2)",
 ];
 
 /** Lists and objects that a function makes, shares or reads on both sides of an `await`. */
@@ -18,13 +19,16 @@ const OWN_WORK = [
   'own += Array.from(steps).length;',
   'await wait(1); const [q = 0] = steps; own += q;',
   'await wait(1); own += [...steps].length;',
+  // The normal form of a middleware
+  "await wait(1); c.set('k', x + 3); own += c.get('k');",
+  "const v = c.var; await wait(1); c.set('k', 5); own += v.k;",
 ];
 
 const DELAYS = ['', '', 'await 0;', 'await wait(1);', 'await wait(2);', 'await wait(4);'];
 
 /** What stands at the top of each program. */
 const TOP = `let n = 1; const x = 1; const list = [4, 5]; const obj = { a: 1, b: 2 }; const box = {}; const steps = [6, 7, 8, 9].values(); const n2 = (q) => { n += q; }; const out = (q) => { obj.a += q; }; const see = () => n + obj.a; const boom = () => { throw 'boom'; }; const bump = () => { n += 1; return n; }; const sum = (xs) => xs.reduce((a, b) => a * 3 + b, 0);
-const wait = async (k) => { for (let i = 0; i < k; i++) await 0; return 0; };`;
+const wait = async (k) => { for (let i = 0; i < k; i++) await 0; return 0; }; c.set('k', 2);`;
 
 /** Makes async programs out of steps: several functions run beside each other, wait for different times, and read and write the same state. */
 export class AsyncSteps {
@@ -49,7 +53,7 @@ let r = 0, own = 0;
 try { r = ${this.#group(2)}; } catch (e) { r = [e]; }
 ${random.has(0.4) ? `try { own = ${this.#group(1)}; } catch (e) { own = [e]; }` : ''}
 ${random.has(0.3) ? `${this.#write()};` : ''}
-return [r, own, n, [...list], obj, box.own ? [...box.own] : 0, box.o ? box.o.a : 0, [...steps].length];`;
+return [r, own, n, [...list], obj, box.own ? [...box.own] : 0, box.o ? box.o.a : 0, [...steps].length, c.get('k')];`;
   }
 
   #read(): string {
@@ -96,7 +100,7 @@ return [r, own, n, [...list], obj, box.own ? [...box.own] : 0, box.o ? box.o.a :
   #call(depth: number): string {
     const random = this.#random;
     if (random.has(0.4)) return `(${this.#function(depth)})(${random.pick(['1', '2', 'x'])})`;
-    const argument = random.make([() => 'x', () => '1', () => '2', () => this.#read(), () => `(${random.pick(['n = 5', 'n += 1', 'obj.a = 6', 'x'])})`]);
+    const argument = random.make([() => 'x', () => '1', () => '2', () => this.#read(), () => `(${random.pick(['n = 5', 'n += 1', 'obj.a = 6', "c.set('k', 6), 6", 'x'])})`]);
     return `${random.pick(['f', 'g'])}(${argument})`;
   }
 
@@ -105,7 +109,7 @@ return [r, own, n, [...list], obj, box.own ? [...box.own] : 0, box.o ? box.o.a :
     const kind = this.#random.next();
     if (kind < 0.75) return this.#call(depth);
     if (kind < 0.85) return this.#read();
-    if (kind < 0.9) return `(${this.#random.pick(['n = 7', 'n += 1', 'bump()', 'list.push(1)', 'boom()', 'await wait(1)'])})`;
+    if (kind < 0.9) return `(${this.#random.pick(['n = 7', 'n += 1', 'bump()', 'list.push(1)', 'boom()', 'await wait(1)', "c.set('k', 7), 7"])})`;
     return kind < 0.95 ? '...(box.own ?? [])' : `...[1, 2].map(${this.#function(Math.max(0, depth - 1))})`;
   }
 

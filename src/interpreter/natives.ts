@@ -28,6 +28,7 @@ import { binary, joined, sameValue, unary, unaryModel } from './operators.ts';
 import { outsideValues } from './outside-values.ts';
 import { holdsPending, Pending } from './pending.ts';
 import { changeModuleObject, changeObject, elementsOf, entriesOf, inheritedMethod, propertyName } from './properties.ts';
+import { RequestValues } from './request-values.ts';
 import { statusOf } from './status.ts';
 import { isTable, storeMethod } from './tables.ts';
 import type { Line } from './tree.ts';
@@ -110,6 +111,8 @@ export type Method = (values: readonly unknown[], line: Line) => unknown;
 /** The method of JavaScript that `object[name](…)` calls, when the interpreter has a meaning for it. */
 export function methodOf(object: unknown, name: unknown): Method | undefined {
   if (object instanceof Foreign) return (values, line) => object.callMethod(propertyName(name, line), values, line);
+  // The object has no method of its own. A function there is a value that the app put in, so it is read and called as one.
+  if (object instanceof RequestValues) return undefined;
   if (object instanceof HostObject) return (values, line) => object.call(propertyName(name, line), values, line);
   const own = unknownMethod(object, name);
   if (own) {

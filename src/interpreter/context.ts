@@ -1,6 +1,7 @@
 import { isPlainDate, outsideOf } from '../check/contents.ts';
 import { refuse } from '../check/execution.ts';
 import { asSymbolic, isSymbolicRecord } from '../symbolic/symbolic.ts';
+import { ages } from './ages.ts';
 import { calls } from './calls.ts';
 import { Thrown } from './completion.ts';
 import { HostObject } from './host-object.ts';
@@ -8,6 +9,7 @@ import { Foreign } from './library.ts';
 import { isTooLarge, partsOf } from './looks.ts';
 import type { OwnHandlers } from './own-handlers.ts';
 import { Pending } from './pending.ts';
+import { RequestValues } from './request-values.ts';
 import { Rows } from './rows.ts';
 import { statusOf } from './status.ts';
 import { isTable, nameTables } from './tables.ts';
@@ -83,8 +85,16 @@ class RequestReader extends HostObject {
   }
 }
 
+/** The name in `c.set(name, value)` or `c.get(name)`. The real map takes every value as a name, and the interpreter only one that it can compare. */
+function valueName(name: unknown, call: 'c.set()' | 'c.get()', line: Line): string {
+  return typeof name === 'string' ? name : refuse(`the interpreter follows ${call} only with a known text as the name, and it gets ${kindOf(name)}${line.describe()}`);
+}
+
 /** The context `c` of one request. */
 export class Context extends HostObject {
+  /** What the functions of the request hand on with `c.set()`. The error handler and the notFound handler get the same context, so they see the same values. */
+  readonly #values = new Map<string, unknown>();
+  readonly #madeAt = ages.next();
   readonly #env: Readonly<Record<string, unknown>>;
   readonly #request = new RequestReader();
   readonly #handlers: OwnHandlers;
@@ -108,12 +118,32 @@ export class Context extends HostObject {
   override read(key: string, line: Line): unknown {
     if (key === 'env') return this.#env;
     if (key === 'req') return this.#request;
+    if (key === 'var') return new RequestValues(this.#values);
     return this.refuseName(key, line);
   }
 
   override call(key: string, values: readonly unknown[], line: Line): unknown {
-    if (key === 'notFound') return this.#handlers.notFoundInside(this);
-    if (key !== 'json') return this.refuseName(key, line);
+    switch (key) {
+      case 'json':
+        return this.#json(values, line);
+      case 'notFound':
+        return this.#handlers.notFoundInside(this);
+      case 'get':
+        return this.#values.get(valueName(values[0], 'c.get()', line));
+      case 'set':
+        return this.#set(values, line);
+      default:
+        return this.refuseName(key, line);
+    }
+  }
+
+  #set([name, value]: readonly unknown[], line: Line): void {
+    const known = valueName(name, 'c.set()', line);
+    calls.changeContext(this.#madeAt, line);
+    this.#values.set(known, value);
+  }
+
+  #json(values: readonly unknown[], line: Line): Answer {
     const [body, status = 200, ...rest] = values;
     if (rest.length > 0) return refuse(`the interpreter does not follow the headers of c.json()${line.describe()}`);
     // Hono looks at the body before the status. `undefined` inside an object or a list is fine.

@@ -8,6 +8,7 @@ import { SymbolicFloat } from '../symbolic/symbolic-float.ts';
 import { SymbolicInteger } from '../symbolic/symbolic-integer.ts';
 import { SymbolicString } from '../symbolic/symbolic-string.ts';
 import { Foreign } from './library.ts';
+import { RequestValues } from './request-values.ts';
 import type { Line } from './tree.ts';
 
 // A value of the app is a plain JavaScript value, a real list or object, or an unknown value: one of the `Symbolic` classes.
@@ -66,9 +67,9 @@ export function kindOf(value: unknown): string {
   return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
 }
 
-/** The app computes with a value here. Code that belongs to no open run may not use an unknown one, and nobody may use a value from outside the app. */
+/** The app computes with a value here. Code that belongs to no open run may not use an unknown one, and nobody may use a value from outside the app, or `c.var` as a whole. */
 export function use(value: unknown, line: Line): void {
-  if (value instanceof Foreign) value.refuseUse(line);
+  if (value instanceof Foreign || value instanceof RequestValues) value.refuseUse(line);
   if (asSymbolic(value)) executions.useValue();
 }
 

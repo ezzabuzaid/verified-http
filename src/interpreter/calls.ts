@@ -94,8 +94,11 @@ export class AsyncFrame extends Frame {
     this.#changedOlder = true;
   }
 
-  /** The code of this call, or of a call inside it, writes to the store. Every call can see that, and the store keeps the writes of one request in their order. */
-  changeStore(): void {
+  /**
+   * The code of this call, or of a call inside it, writes to the store or to the values of the context. Every call can see that.
+   * It may stand after an `await`: whoever runs beside this call finds the mark in its promise.
+   */
+  changeShared(): void {
     this.#changedOlder = true;
   }
 
@@ -230,7 +233,19 @@ class Calls {
 
   /** The app writes to the store. What the store allows inside a loop over rows is its own decision. */
   changeStore(): void {
-    for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.changeStore();
+    for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.changeShared();
+  }
+
+  /**
+   * The app changes the values of the context with `c.set()`. After an `await` that is the normal form of a middleware, so it is no refusal by itself as in `change`.
+   * `c.set()` gives no promise that could carry the mark of a write, so a promise that waits already is a refusal here.
+   * @param madeAt when the context was made
+   */
+  changeContext(madeAt: Moment, line: Line): void {
+    const what = 'the values of the context';
+    this.#changeInRows(madeAt, what, line);
+    for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.changeShared();
+    this.#assertNobodyWaits(madeAt, what, line);
   }
 
   /**
@@ -241,8 +256,18 @@ class Calls {
    */
   change(madeAt: Moment, what: string, line: Line, state: StateItem | undefined): void {
     if (state) moduleState.change(state, line);
-    for (const frame of this.#rowFrames.toReversed()) frame.change(madeAt, what, line);
+    this.#changeInRows(madeAt, what, line);
     for (const frame of this.#frames) if (frame instanceof AsyncFrame) frame.change(madeAt, what, line);
+    this.#assertNobodyWaits(madeAt, what, line);
+  }
+
+  /** Code that runs once for all rows changes only what it made itself. */
+  #changeInRows(madeAt: Moment, what: string, line: Line): void {
+    for (const frame of this.#rowFrames.toReversed()) frame.change(madeAt, what, line);
+  }
+
+  /** The work behind a promise that waits can read what changes, and JavaScript runs that work later. */
+  #assertNobodyWaits(madeAt: Moment, what: string, line: Line): void {
     if (this.#frames.some((frame) => frame.isReadLater(madeAt))) refuse(`while a promise is not awaited yet, the code changes ${what}, which is older than the promise${line.describe()}`);
   }
 }

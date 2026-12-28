@@ -18,6 +18,14 @@ export const rules: ReadonlyMap<string, Rule> = new Map([
     { file: 'interpreter/calls.ts', code: 'if (this.#frames.some((frame) => frame.isReadLater(madeAt)))', without: 'if (false)' },
   ],
   [
+    'c.set() marks each async call that runs',
+    { file: 'interpreter/calls.ts', code: "frame.changeShared();\n    this.#assertNobodyWaits(madeAt, what, line);", without: 'continue;\n    this.#assertNobodyWaits(madeAt, what, line);' },
+  ],
+  [
+    'c.set() is refused while a promise waits',
+    { file: 'interpreter/calls.ts', code: "frame.changeShared();\n    this.#assertNobodyWaits(madeAt, what, line);", without: 'frame.changeShared();' },
+  ],
+  [
     'a turn of a loop over rows writes to nothing older than itself',
     { file: 'interpreter/calls.ts', code: 'for (const frame of this.#rowFrames.toReversed()) frame.change(madeAt, what, line);', without: '' },
   ],

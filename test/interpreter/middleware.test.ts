@@ -721,7 +721,6 @@ void test.each(
     { body: 'await next(); if (c.res.status > 499) return;', reason: 'the interpreter has no model for "c.res"' },
     { body: 'await next(); c.res = c.json({}, 500);', reason: 'the interpreter does not write the property "res" of an object of a class' },
     { body: 'await next(); if (c.error) return;', reason: 'the interpreter has no model for "c.error"' },
-    { body: "c.set('user', 1); await next();", reason: 'the interpreter has no model for "c.set"' },
     { body: "c.header('a', 'b'); await next();", reason: 'the interpreter has no model for "c.header"' },
     { body: "c.req.valid('json'); await next();", reason: "a middleware asks for c.req.valid('json'), and no input() in front of it read the body" },
   ],
@@ -865,6 +864,20 @@ void test.each(
       assert.equal(proof['POST /right'], `UNKNOWN: the interpreter does not follow ${asks} to its end, because the interpreter has no model for "c.req.path" (main.ts:3)${EVERY_ROUTE}`);
     }),
 );
+
+void test('doubt: a middleware that writes on a path without a route leaves no route PROVED', async () => {
+  const proof = await proofOf(`app.use('/only-use', async (c: any) => {\nawait c.env.tasks.insert({ total: 1, done: 1 }); return c.json({}); }); ${RIGHT}`);
+
+  assert.deepEqual(proof, {
+    'POST /right': `UNKNOWN: the interpreter does not follow a request to /only-use without a route to its end, because a middleware calls insert() of the table "tasks", and a middleware reads and decides: only the last function of a route writes, and only when it takes no next() (main.ts:3)${EVERY_ROUTE}`,
+  });
+});
+
+void test('doubt: a middleware that only reads on a path without a route holds back no proof', async () => {
+  const proof = await proofOf(`app.use('/only-use', async (c: any) => {\nawait c.env.tasks.get(1); return c.json({}); }); ${RIGHT}`);
+
+  assert.deepEqual(proof, { 'POST /right': 'PROVED' });
+});
 
 void test('doubt: a middleware in front of input() runs for a body that input() refuses, and for one that is no JSON', async () => {
   const seen: string[] = [];

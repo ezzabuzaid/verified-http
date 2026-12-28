@@ -33,8 +33,10 @@ const BROKEN_RUN = '\nPROVED, and a real run breaks the invariant on ';
 // A tool that finds nothing says something only when it can find a fault. The checker runs here without one of its rules.
 void test.each(
   [
-    { tool: 'async', rule: 'elements of Promise.all share nothing', seed: 1043, fault: ANOTHER_RESULT },
-    { tool: 'async', rule: 'nobody writes to what a waiting call reads', seed: 853, fault: ANOTHER_RESULT },
+    { tool: 'async', rule: 'elements of Promise.all share nothing', seed: 1365, fault: ANOTHER_RESULT },
+    { tool: 'async', rule: 'nobody writes to what a waiting call reads', seed: 1740, fault: ANOTHER_RESULT },
+    { tool: 'async', rule: 'c.set() marks each async call that runs', seed: 1473, fault: ANOTHER_RESULT },
+    { tool: 'async', rule: 'c.set() is refused while a promise waits', seed: 8157, fault: ANOTHER_RESULT },
     { tool: 'rows', rule: 'a loop over rows does not stop early', seed: 2, fault: BROKEN_ROUTE },
     { tool: 'rows', rule: 'the store refuses a value outside its column', seed: 4, fault: NOT_ALLOWED },
     { tool: 'tables', rule: 'a loop over rows does not stop early', seed: 108, fault: BROKEN_RUN },

@@ -14,6 +14,7 @@ import { assigning, destinationOf } from './patterns.ts';
 import type { Destination } from './patterns.ts';
 import { holdsPending, Pending } from './pending.ts';
 import { assertNotThenable, deleteProperty, elementsOf, entriesOf, foreseeProperty, hasProperty, makeList, makeObject, propertyName, readProperty, writeProperty } from './properties.ts';
+import { RequestValues } from './request-values.ts';
 import { rightSideFrame } from './row-frames.ts';
 import { Rows } from './rows.ts';
 import type { Scope } from './scope.ts';
@@ -66,8 +67,8 @@ interface Foreseen {
  */
 function foresee(expression: Expression, scope: Scope): Foreseen | undefined {
   const foreseen = foreseeAny(expression, scope);
-  // The evaluation refuses it.
-  return foreseen?.value instanceof Foreign ? undefined : foreseen;
+  // The evaluation decides what the code may do with one.
+  return foreseen?.value instanceof Foreign || foreseen?.value instanceof RequestValues ? undefined : foreseen;
 }
 
 function foreseeAny(expression: Expression, scope: Scope): Foreseen | undefined {

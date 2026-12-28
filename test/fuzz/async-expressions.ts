@@ -13,7 +13,7 @@ function inside(place: Place, ...locals: readonly string[]): Place {
 
 /** What stands at the top of each program: the state that all its functions share. */
 const TOP =
-  'let n = 1; let m = 2; const list = [4, 5]; const obj = { a: 1 }; const box = {}; const steps = [6, 7, 8].values(); const get = async (x) => x; const slow = async (x) => { await 0; await 0; await 0; return x; }; const n2 = (x) => x; const bump = () => { n += 1; return n; };';
+  'let n = 1; let m = 2; const list = [4, 5]; const obj = { a: 1 }; const box = {}; const steps = [6, 7, 8].values(); const get = async (x) => x; const slow = async (x) => { await 0; await 0; await 0; return x; }; const n2 = (x) => x; const bump = () => { n += 1; return n; }; const put = (x) => { c.set("k", x); return x; }; put(2);';
 
 /** Makes async programs out of deep expressions: an `await` stands at any place of a sum, a call, a list or a condition. */
 export class AsyncExpressions {
@@ -41,7 +41,7 @@ export class AsyncExpressions {
     const first = `r = ${this.#awaited(3, place)};`;
     const second = random.has(0.5) ? `r = [r, ${this.#expression(3, place)}];` : '';
     const last = random.has(0.3) ? this.#statement(2, place) : '';
-    return `${TOP}\n${functions.join('\n')}\nlet r;\ntry { ${first} ${second} } catch (error) { r = [error]; }\n${last}\nreturn [r, n, m, [...list], obj, box.own ? [...box.own] : 0];`;
+    return `${TOP}\n${functions.join('\n')}\nlet r;\ntry { ${first} ${second} } catch (error) { r = [error]; }\n${last}\nreturn [r, n, m, [...list], obj, box.own ? [...box.own] : 0, c.get('k')];`;
   }
 
   #name(): string {
@@ -51,7 +51,7 @@ export class AsyncExpressions {
 
   #expression(depth: number, place: Place): string {
     const random = this.#random;
-    if (depth <= 0) return random.pick(['0', '1', '2', 'n', 'm', 'list.length', 'obj.a', '(list[0] ?? 7)', '(box.own ?? [1, 2]).length', ...place.locals, ...place.locals]);
+    if (depth <= 0) return random.pick(['0', '1', '2', 'n', 'm', 'list.length', 'obj.a', '(list[0] ?? 7)', '(box.own ?? [1, 2]).length', "c.get('k')", 'c.var.k', ...place.locals, ...place.locals]);
     const part = (): string => this.#expression(depth - 1, place);
     if (random.has(this.#writes)) {
       return random.make([
@@ -63,6 +63,8 @@ export class AsyncExpressions {
         () => '(list.pop() ?? 3)',
         () => '(list.reverse()[0] ?? 4)',
         () => 'bump()',
+        () => `put(${part()})`,
+        () => `put(${part()})`,
         () => 'Array.from(steps).length',
         () => '[...steps].length',
       ]);
